@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchGroup } from "@/lib/providers/gleif";
 import { fetchJson, NotFoundError } from "@/lib/providers/http";
 import { checkSanctions, fetchArticles, liveSources, newsName } from "@/lib/providers/live";
-import { acraOpenData, companiesHouse, diditLite, fileSure, handelsregister, openSosData, registryFor, toIsoDate, toStatus } from "@/lib/providers/registries";
+import { acraOpenData, companiesHouse, diditLite, fileSure, handelsregister, openSosData, registryFor, searchRegistry, toIsoDate, toStatus } from "@/lib/providers/registries";
 
 // Payloads copy the shapes in each provider's public documentation.
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> } | Error;
@@ -37,7 +37,7 @@ describe("retries", () => {
     await expect(get()).rejects.toThrow("X answered with status 500");
     expect(calls).toHaveLength(3);
     stub(["x.example", { status: 401 }]);
-    await expect(get()).rejects.toThrow("401");
+    await expect(get()).rejects.toThrow("refused the API key");
     expect(calls).toHaveLength(4);
     stub(["x.example", { status: 404 }]);
     await expect(get()).rejects.toThrow(NotFoundError);
@@ -115,6 +115,42 @@ describe("registries", () => {
     stub(["opensosdata", { body: { success: true, cost: 0.1, data: { entityName: "APPLE INC", entityId: "111", status: "Active", officers: [] } } }]);
     expect((await openSosData.fetch(JSON.stringify(["DE", "APPLE INC", "111"]))).directors.status).toBe("not_available");
     await expect(openSosData.fetch(JSON.stringify(["DE", "APPLE INC", "222"]))).rejects.toThrow("different company");
+  });
+  it("OpenSOSData: reads the real answer shapes of Delaware and Florida", async () => {
+    const chobani = { entityName: "CHOBANI, LLC", entityId: "5493288", status: "", formationDate: "3/6/2014", principalAddress: "", principalCity: "", officers: [],
+      relatedResults: [{ entityName: "CHOBANI INC.", entityId: "6001997", status: "", state: "DE" }, { entityName: "CHOBANI, LLC", entityId: "5493288", status: "", state: "DE" }] };
+    stub(["opensosdata", { body: { success: true, cost: 0.1, data: chobani } }]);
+    const { candidates } = await openSosData.search({ name: "Chobani", country: "US", region: "DE" });
+    expect(candidates.map((c) => [c.name, c.statusText])).toEqual([["CHOBANI, LLC", "Status not given by the state"], ["CHOBANI INC.", "Status not given by the state"]]);
+    expect((await openSosData.fetch(candidates[0].ref)).company).toMatchObject({ incorporatedOn: "2014-03-06", status: "unknown", address: null });
+    stub(["opensosdata", { body: { success: true, cost: 0, data: { entityName: "PUBLIX", entityId: "1", status: "Active", formationDate: "1921-12-27T00:00:00.000Z", principalAddress: "3300 PUBLIX PKWY, LAKELAND, FL, 33811", principalCity: "LAKELAND", principalState: "FL",
+      officers: [{ name: "METZ, MERRIANN M.", title: "SVP" }, { name: "HOLDCO, LLC", title: "Member" }, { name: "RAYBURN, WILLIAM W., IV" }, { name: "Goff, John L., Jr." }] } } }]);
+    const r = await openSosData.fetch(JSON.stringify(["FL", "PUBLIX", "1"]));
+    expect(r.company.address).toBe("3300 PUBLIX PKWY, LAKELAND, FL, 33811");
+    expect(r.directors).toMatchObject({ items: [{ name: "MERRIANN M. METZ" }, { name: "HOLDCO, LLC" }, { name: "WILLIAM W. RAYBURN IV" }, { name: "John L. Goff Jr." }] });
+  });
+  it("OpenSOSData: pays for a live lookup only when the saved answer is over a week old", async () => {
+    const answer = (dataAsOf: string) => ({ body: { success: true, cost: 0, dataAsOf, data: { entityName: "X", entityId: "1", status: "Active" } } });
+    const sent = () => calls.map((c) => JSON.parse(String(c.init.body)).cache_preference);
+    stub(["opensosdata", answer(new Date().toISOString())]);
+    await openSosData.fetch(JSON.stringify(["DE", "X", "1"]));
+    expect(sent()).toEqual(["cache_first"]);
+    stub(["opensosdata", answer("2026-01-01T00:00:00Z")]);
+    await openSosData.fetch(JSON.stringify(["DE", "X", "1"]));
+    expect(sent()).toEqual(["cache_first", "cache_first", "live_only"]);
+  });
+  it("OpenSOSData: an unknown company is an empty result, not an error", async () => {
+    stub(["opensosdata", { status: 404 }]);
+    expect((await openSosData.search({ name: "Nope", country: "US", region: "DE" })).candidates).toEqual([]);
+  });
+  it.each([[401, "Companies House refused the API key"], [402, "Companies House has no lookups left on this account"]])("GLEIF stands in on status %i, and says why", async (status, reason) => {
+    stub(["company-information", { status }], ["gleif", { body: { data: [] } }]);
+    expect(await searchRegistry({ name: "Tesco", country: "GB" })).toMatchObject({ source: "GLEIF", standInReason: reason });
+  });
+  it("never says a company has no record when the registry was not searched", async () => {
+    const vendorOf = (registrySource: string | null) => liveSources({ registrySource, registryRef: null, country: "GB" }).registry();
+    await expect(vendorOf("gleif")).rejects.toThrow("could not be searched");
+    expect(await vendorOf(null)).toBeNull();
   });
   it("Didit: a missing officer section is a failure, a pending one too", async () => {
     const r = { data_resolved: true, company_name: "X LLC", registry_status: "active", officers: [] };

@@ -123,6 +123,7 @@ export function liveSources(vendor: { registrySource: string | null; registryRef
         // "Not found" is only true when the real registry was searched.
         const { standsInFor } = registryFor(vendor.country);
         if (standsInFor) throw new SourceError(`${standsInFor} is not connected yet`);
+        if (vendor.registrySource) throw new SourceError("The official registry could not be searched for this company");
         return null;
       }
       const source = registryById(vendor.registrySource ?? "");

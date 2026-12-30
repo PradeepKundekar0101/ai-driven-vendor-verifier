@@ -1,6 +1,8 @@
 export class SourceError extends Error {}
 /** The source answered, and has no such record. */
 export class NotFoundError extends SourceError {}
+/** The key is wrong, or its account has no lookups left. Trying again does not help. */
+export class KeyError extends SourceError {}
 
 type Options = { source: string; timeoutMs?: number; attempts?: number; waitMs?: number };
 
@@ -14,6 +16,8 @@ export async function fetchJson<T>(url: string | URL, init: RequestInit, options
       const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
       if (res.ok) return (await res.json()) as T;
       if (res.status === 404) throw new NotFoundError(`${source} has no such record`);
+      if (res.status === 402) throw new KeyError(`${source} has no lookups left on this account`);
+      if (res.status === 401 || res.status === 403) throw new KeyError(`${source} refused the API key`);
       problem = `${source} answered with status ${res.status}`;
       if (res.status !== 429 && res.status < 500) throw new SourceError(problem);
       retryAfter = Number(res.headers.get("retry-after")) * 1000 || 0;

@@ -62,15 +62,15 @@ export function NewScreening({ countries }: { countries: { code: string; name: s
           <fieldset className="border-y border-line"><legend className="sr-only">Companies found</legend>
             {result.candidates.map((c, i) => (
               <label key={i} className="flex cursor-pointer gap-3 border-b border-line px-2 py-3 hover:bg-wash has-checked:bg-wash">
-                <input type="radio" name="choice" value={i} className="mt-1 size-4 accent-brand" />
+                <input type="radio" name="choice" value={i} className="mt-1 size-4 shrink-0 accent-brand" />
                 <span className="min-w-0"><span className="font-semibold"><Name>{c.name}</Name></span> {c.isSample && <SampleNote />}
                   <span className="block text-sm">{c.address ?? "Address not available"}</span>
                   <span className="hint block">{c.registrationNumber ? `Registration number ${c.registrationNumber}` : "No registration number"}, {c.statusText.toLowerCase()}</span></span>
               </label>
             ))}
             <label className="flex cursor-pointer gap-3 px-2 py-3 hover:bg-wash has-checked:bg-wash">
-              <input type="radio" name="choice" value="none" className="mt-1 size-4 accent-brand" />
-              <span><span className="font-semibold">Not in this list</span><span className="hint block">Check the name for sanctions and news only. {result.notice ? "The report says that the registry was not checked." : "The report says that no registry record was found."}</span></span>
+              <input type="radio" name="choice" value="none" className="mt-1 size-4 shrink-0 accent-brand" />
+              <span><span className="font-semibold">Not in this list</span><span className="hint block">Check the name for sanctions and news only. {result.notice || result.problem ? "The report says that the registry was not checked." : "The report says that no registry record was found."}</span></span>
             </label>
           </fieldset>
           <button className="btn btn-primary mt-5" disabled={busy !== null}>{busy === "start" ? "Starting" : "Start screening"}</button>

@@ -24,7 +24,8 @@ export const POST = endpoint("analyst", async (member, request) => {
     `insert into vendors (org_id, name, country, region, registration_number, website, lei, registry_source, registry_ref, identity_key, is_sample, created_by)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict (org_id, identity_key) do nothing returning id`,
     [member.orgId, company.name, company.country, company.region, company.registrationNumber, query.website, company.lei,
-      picked?.source ?? null, picked?.ref ?? null, identityKey(company), picked?.isSample ?? false, member.id]);
+      // A source without a ref means: the official registry was never searched, so "no record" would be untrue.
+      picked?.source ?? (query.registryNotSearched ? "gleif" : null), picked?.ref ?? null, identityKey(company), picked?.isSample ?? false, member.id]);
   if (!created) {
     const [existing] = await rows<{ id: string }>("select id from vendors where org_id = $1 and identity_key = $2", [member.orgId, identityKey(company)]);
     return Response.json({ vendorId: existing.id, existing: true });

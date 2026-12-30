@@ -1,6 +1,6 @@
 import type { Company, CompanyStatus } from "../types";
 import { normalizeId } from "../matching";
-import { fetchJson, NotFoundError, requireKey, SourceError } from "./http";
+import { fetchJson, KeyError, NotFoundError, requireKey, SourceError } from "./http";
 import * as gleif from "./gleif";
 import type { Candidate, RegistryRecord, RegistrySource, SearchQuery, Section } from "./types";
 
@@ -17,11 +17,11 @@ export function toStatus(text: string | null | undefined): CompanyStatus {
   return "unknown";
 }
 
-/** MCA dates are MM/DD/YYYY. Everything else is already ISO, or is dropped. */
+/** MCA and US state dates are M/D/YYYY. Everything else is already ISO, or is dropped. */
 export function toIsoDate(text: string | null | undefined): string | null {
   if (!text) return null;
-  const us = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(text);
-  if (us) return `${us[3]}-${us[1]}-${us[2]}`;
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(text);
+  if (us) return `${us[3]}-${us[1].padStart(2, "0")}-${us[2].padStart(2, "0")}`;
   return /^\d{4}-\d{2}-\d{2}/.exec(text)?.[0] ?? null;
 }
 
@@ -47,8 +47,9 @@ const PSC_SHARES: [RegExp, number, string][] = [
   [/ownership-of-shares-25-to-50-percent/, 25, "more than 25%, up to 50%"],
 ];
 const flipName = (name: string) => {
-  const [last, first] = name.split(", ");
-  return first ? `${first} ${last}` : name;
+  const [, last, first] = /^([^,]+), (.+)$/.exec(name) ?? [];
+  // "ACME, LLC" is a company, not a person.
+  return first && !/^(inc|llc|l\.l\.c|ltd|limited|corp|co|lp|llp|plc)\b/i.test(first) ? `${first} ${last}`.replace(/^(.+?),? (jr|sr|ii|iii|iv)\b(\.?) (.+)$/i, "$1 $4 $2$3") : name;
 };
 
 async function ch<T>(path: string): Promise<T> {
@@ -310,18 +311,21 @@ export const handelsregister: RegistrySource = {
 
 /* ---------- United States: OpenSOSData ---------- */
 
-type SosEntity = Partial<Record<"entityName" | "entityId" | "status" | "formationDate" | "principalAddress" | "principalCity" | "principalState" | "principalZip", string>> & { officers?: { name: string; title?: string }[] | null };
-async function sosLookup(name: string, state: string) {
+type SosEntity = Partial<Record<"entityName" | "entityId" | "status" | "formationDate" | "principalAddress" | "principalCity" | "principalState" | "principalZip", string>> & { officers?: { name: string; title?: string }[] | null; relatedResults?: { entityName: string; entityId?: string; status?: string; state?: string }[] | null };
+const SOS_MAX_AGE_MS = 7 * 24 * 3_600_000;
+/** Saved answers are free, live ones are billed. A miss goes live by itself. */
+async function sosLookup(name: string, state: string, cache: "cache_first" | "live_only" = "cache_first") {
   const key = requireKey("OPENSOSDATA_API_KEY", "OpenSOSData");
   // The provider asks for a 300 second timeout: half of its live state lookups take about a minute.
   // One attempt, because a second one would be billed again.
-  const res = await fetchJson<{ success: boolean; data?: SosEntity; cost?: number }>("https://api.opensosdata.com/v1/lookup",
-    { method: "POST", headers: { "content-type": "application/json", "x-api-key": key }, body: JSON.stringify({ entity_name: name, state }) },
+  const res = await fetchJson<{ success: boolean; data?: SosEntity; cost?: number; dataAsOf?: string }>("https://api.opensosdata.com/v1/lookup",
+    { method: "POST", headers: { "content-type": "application/json", "x-api-key": key }, body: JSON.stringify({ entity_name: name, state, cache_preference: cache }) },
     { source: "OpenSOSData", timeoutMs: 300_000, attempts: 1 });
-  return { entity: res.success && res.data?.entityName ? res.data : null, costUsd: res.cost ?? 0 };
+  return { entity: res.success && res.data?.entityName ? res.data : null, costUsd: res.cost ?? 0, isOld: res.dataAsOf ? Date.now() - Date.parse(res.dataAsOf) > SOS_MAX_AGE_MS : false };
 }
-const sosAddress = (e: SosEntity) => clean([e.principalAddress, e.principalCity, [e.principalState, e.principalZip].filter(Boolean).join(" ")]);
-const sosDate = (text?: string) => toIsoDate(text);
+/** Some states put the whole address in the first line. */
+const sosAddress = (e: SosEntity) => e.principalCity && e.principalAddress?.toLowerCase().includes(`, ${e.principalCity.toLowerCase()}`) ? e.principalAddress : clean([e.principalAddress, e.principalCity, [e.principalState, e.principalZip].filter(Boolean).join(" ")]);
+const NO_STATUS = "Status not given by the state";
 
 export const openSosData: RegistrySource = {
   id: "opensosdata",
@@ -329,29 +333,37 @@ export const openSosData: RegistrySource = {
   configured: () => Boolean(process.env.OPENSOSDATA_API_KEY),
   async search({ name, region }) {
     if (!region) throw new SourceError("Choose a US state. Each state has its own registry.");
-    const { entity, costUsd } = await sosLookup(name, region);
+    const { entity, costUsd } = await sosLookup(name, region).catch((error) => {
+      if (error instanceof NotFoundError) return { entity: null, costUsd: 0 };
+      throw error;
+    });
+    const others = (entity?.relatedResults ?? []).filter((r) => r.entityName && r.entityId && r.entityId !== entity!.entityId);
     return {
       costUsd,
       candidates: entity ? [{
         name: entity.entityName!, registrationNumber: entity.entityId ?? null, address: sosAddress(entity),
-        statusText: entity.status ?? "unknown", source: this.id, ref: JSON.stringify([region, entity.entityName, entity.entityId ?? null]),
-      }] : [],
+        statusText: entity.status || NO_STATUS, source: this.id, ref: JSON.stringify([region, entity.entityName, entity.entityId ?? null]),
+      }, ...others.slice(0, MAX_CANDIDATES - 1).map((r) => ({
+        name: r.entityName, registrationNumber: r.entityId!, address: null, statusText: r.status || NO_STATUS, source: this.id,
+        ref: JSON.stringify([region, r.entityName, r.entityId]),
+      }))] : [],
     };
   },
   async fetch(ref) {
     const [state, name, id] = JSON.parse(ref) as [string, string, string | null];
-    const { entity, costUsd } = await sosLookup(name, state);
+    const saved = await sosLookup(name, state);
+    const { entity, costUsd } = saved.isOld ? await sosLookup(name, state, "live_only") : saved;
     if (!entity) throw new NotFoundError("The state registry no longer lists this company");
     // A lookup is by name only, so make sure it is still the company the user picked.
     if (id && entity.entityId && normalizeId(id) !== normalizeId(entity.entityId)) throw new SourceError("The state registry returned a different company with this name");
-    const statusText = entity.status ?? "unknown";
+    const statusText = entity.status || NO_STATUS;
     return {
       company: {
         name: entity.entityName!, status: toStatus(statusText), statusText, registrationNumber: entity.entityId ?? null,
-        address: sosAddress(entity), incorporatedOn: sosDate(entity.formationDate), previousNames: [],
+        address: sosAddress(entity), incorporatedOn: toIsoDate(entity.formationDate), previousNames: [],
       },
       directors: entity.officers?.length
-        ? { status: "done", items: entity.officers.map((o) => ({ name: o.name, role: o.title || "Officer", appointedOn: null })) }
+        ? { status: "done", items: entity.officers.map((o) => ({ name: flipName(o.name), role: o.title || "Officer", appointedOn: null })) }
         : { status: "not_available" },
       owners: { status: "not_available" },
       source: `${this.name} (${state})`, costUsd, raw: entity, sourceUrl: "https://opensosdata.com/",
@@ -440,5 +452,18 @@ const ALL = [companiesHouse, fileSure, acraOpenData, handelsregister, openSosDat
 export function registryFor(country: string): { source: RegistrySource; standsInFor: string | null } {
   const official = BY_COUNTRY[country] ?? diditLite;
   return official.configured() ? { source: official, standsInFor: null } : { source: gleifRegistry, standsInFor: official.name };
+}
+/** Searches the official registry, or GLEIF when that has no key, refuses it or has no lookups left. */
+export async function searchRegistry(query: SearchQuery): Promise<{ source: string; candidates: Candidate[]; costUsd: number; standInReason: string | null }> {
+  const { source, standsInFor } = registryFor(query.country);
+  if (!standsInFor) {
+    try {
+      return { source: source.name, ...(await source.search(query)), standInReason: null };
+    } catch (error) {
+      if (!(error instanceof KeyError)) throw error;
+      return { source: gleifRegistry.name, ...(await gleifRegistry.search(query)), standInReason: error.message };
+    }
+  }
+  return { source: source.name, ...(await source.search(query)), standInReason: `${standsInFor} is not connected yet` };
 }
 export const registryById = (id: string) => ALL.find((r) => r.id === id);
