@@ -1,4 +1,4 @@
-import type { Company, CompanyStatus } from "../types";
+import type { Company, CompanyStatus, Owner } from "../types";
 import { normalizeId } from "../matching";
 import { fetchJson, KeyError, NotFoundError, requireKey, SourceError } from "./http";
 import * as gleif from "./gleif";
@@ -42,9 +42,9 @@ type ChAddress = Record<"premises" | "address_line_1" | "address_line_2" | "loca
 const chAddress = (a?: Partial<ChAddress>) =>
   a ? clean([[a.premises, a.address_line_1].filter(Boolean).join(" "), a.address_line_2, a.locality, a.region, a.postal_code, a.country]) : null;
 const PSC_SHARES: [RegExp, number, string][] = [
-  [/ownership-of-shares-75-to-100-percent/, 75, "75% to 100%"],
-  [/ownership-of-shares-50-to-75-percent/, 50, "more than 50%, less than 75%"],
-  [/ownership-of-shares-25-to-50-percent/, 25, "more than 25%, up to 50%"],
+  [/(ownership-of-shares|share-surplus-assets)-75-to-100-percent/, 75, "75% to 100%"],
+  [/(ownership-of-shares|share-surplus-assets)-50-to-75-percent/, 50, "more than 50%, less than 75%"],
+  [/(ownership-of-shares|share-surplus-assets)-25-to-50-percent/, 25, "more than 25%, up to 50%"],
 ];
 const flipName = (name: string) => {
   const [, last, first] = /^([^,]+), (.+)$/.exec(name) ?? [];
@@ -52,19 +52,40 @@ const flipName = (name: string) => {
   return first && !/^(inc|llc|l\.l\.c|ltd|limited|corp|co|lp|llp|plc)\b/i.test(first) ? `${first} ${last}`.replace(/^(.+?),? (jr|sr|ii|iii|iv)\b(\.?) (.+)$/i, "$1 $4 $2$3") : name;
 };
 
+/** "SEVIER, George Edmund, Mr." The title would weaken the sanctions match, and make an owner and a director look like two people. */
+const chOfficerName = (name: string) => flipName(name.replace(/^([^,]+, [^,]+), [^,]+$/, "$1"));
+
 async function ch<T>(path: string): Promise<T> {
   const key = requireKey("COMPANIES_HOUSE_API_KEY", "Companies House");
   return fetchJson<T>(`https://api.company-information.service.gov.uk${path}`,
     { headers: { authorization: `Basic ${Buffer.from(`${key}:`).toString("base64")}` } }, { source: "Companies House" });
 }
-async function chAll<T>(path: string, activeOnly: (item: T) => boolean): Promise<T[]> {
+async function chAll<T extends { resigned_on?: string; ceased_on?: string; ceased?: boolean }>(path: string): Promise<T[]> {
   const items: T[] = [];
   for (let start = 0; ; ) {
-    const page = await ch<{ items?: T[]; total_results?: number }>(`${path}?items_per_page=100&start_index=${start}`);
+    const page = await ch<{ items?: T[]; total_results?: number; active_count?: number }>(`${path}?items_per_page=100&start_index=${start}`);
     items.push(...(page.items ?? []));
     start += page.items?.length ?? 0;
-    if (!page.items?.length || start >= (page.total_results ?? 0)) return items.filter(activeOnly);
+    const current = items.filter((i) => !i.resigned_on && !i.ceased_on && !i.ceased);
+    // The rest are people who left. A closed company has an active count of 0, so there every page is read.
+    const isComplete = Boolean(page.active_count) && current.length >= page.active_count!;
+    if (isComplete || !page.items?.length || start >= (page.total_results ?? 0)) return current;
   }
+}
+const orNull = (error: unknown) => { if (error instanceof NotFoundError) return null; throw error; };
+/** An empty owner list has very different reasons. The registry keeps them in two other places. */
+async function chNoOwnerReason(path: string): Promise<string> {
+  const [exempt, stated] = await Promise.all([
+    ch<{ exemptions?: Record<string, { items?: { exempt_to?: string }[] }> }>(`${path}/exemptions`).catch(orNull),
+    ch<{ items?: { statement: string; ceased_on?: string }[] }>(`${path}/persons-with-significant-control-statements`).catch(orNull),
+  ]);
+  if (Object.values(exempt?.exemptions ?? {}).some((e) => e.items?.some((i) => !i.exempt_to)))
+    return "The company does not have to name its owners, because its shares trade on a public market.";
+  const statement = stated?.items?.find((i) => !i.ceased_on)?.statement;
+  if (!statement) return "The registry lists no owner and gives no reason.";
+  return statement.startsWith("no-individual-or-entity")
+    ? "The company states that nobody has significant control, which usually means more than 25%."
+    : `The company has not named its owners. Its statement to the registry: ${statement.replaceAll("-", " ").replace("psc", "person with significant control")}.`;
 }
 
 export const companiesHouse: RegistrySource = {
@@ -86,21 +107,28 @@ export const companiesHouse: RegistrySource = {
     const path = `/company/${encodeURIComponent(ref)}`;
     type Profile = { company_name: string; company_number: string; company_status?: string; date_of_creation?: string; registered_office_address?: Partial<ChAddress>; previous_company_names?: { name: string }[] };
     type Officer = { name: string; officer_role: string; appointed_on?: string; resigned_on?: string };
-    type Psc = { name?: string; kind?: string; ceased_on?: string; ceased?: boolean; natures_of_control?: string[] };
+    type Psc = { name?: string; name_elements?: { forename?: string; middle_name?: string; surname?: string }; ceased_on?: string; ceased?: boolean; natures_of_control?: string[] };
     const [profile, directors, owners] = await Promise.all([
       ch<Profile>(path),
-      section(async () => (await chAll<Officer>(`${path}/officers`, (o) => !o.resigned_on && /director|member/.test(o.officer_role)))
-        .map((o) => ({ name: flipName(o.name), role: o.officer_role.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase()), appointedOn: o.appointed_on ?? null }))),
-      section(async () => (await chAll<Psc>(`${path}/persons-with-significant-control`, (p) => !p.ceased_on && !p.ceased && Boolean(p.name)))
-        .map((p) => {
+      section(async () => (await chAll<Officer>(`${path}/officers`)).filter((o) => /director|member/.test(o.officer_role))
+        .map((o) => ({ name: /corporate/.test(o.officer_role) ? o.name : chOfficerName(o.name), role: o.officer_role.replaceAll("-", " ").replace(/^llp/, "LLP").replace(/^./, (c) => c.toUpperCase()), appointedOn: o.appointed_on ?? null }))),
+      chAll<Psc>(`${path}/persons-with-significant-control`).catch((e) => orNull(e) ?? []).then(async (all) => {
+        const named = all.filter((p) => p.name);
+        const note = named.length ? null : all.length ? "The registry has an owner on record, but protects the name." : await chNoOwnerReason(path);
+        return { status: "done" as const, note, items: named.map((p) => {
           const share = PSC_SHARES.find(([pattern]) => p.natures_of_control?.some((n) => pattern.test(n)));
-          return { name: p.name!, percentMin: share?.[1] ?? null, percentText: share?.[2] ?? "control without a stated share" };
-        })),
+          const { forename, middle_name, surname } = p.name_elements ?? {};
+          return { name: surname ? [forename, middle_name, surname].filter(Boolean).join(" ") : p.name!, percentMin: share?.[1] ?? null, percentText: share?.[2] ?? "control without a stated share" };
+        }) };
+      }).catch((error): Section<Owner> => {
+        if (error instanceof SourceError) return { status: "failed", error: error.message };
+        throw error;
+      }),
     ]);
-    const statusText = profile.company_status ?? "unknown";
+    const status = profile.company_status ?? "unknown";
     return {
       company: {
-        name: profile.company_name, status: toStatus(statusText), statusText,
+        name: profile.company_name, status: toStatus(status), statusText: status.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase()),
         registrationNumber: profile.company_number, address: chAddress(profile.registered_office_address),
         incorporatedOn: toIsoDate(profile.date_of_creation), previousNames: (profile.previous_company_names ?? []).map((n) => n.name),
       },

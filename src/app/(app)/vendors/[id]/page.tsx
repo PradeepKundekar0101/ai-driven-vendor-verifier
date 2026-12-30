@@ -66,7 +66,7 @@ export default async function VendorPage({ params }: Props) {
           {pdfPending && <AutoReload />}
           <Report snapshot={snapshot} summary={latest.data.summary} />
 
-          <Section title="Sanctions" check={find(snapshot, "sanctions")} empty={noMatchText(snapshot.checks)} has={matches.length > 0}>
+          <Section title="Sanctions" check={find(snapshot, "sanctions")} empty={noMatchText(snapshot.checks, snapshot.findings)} has={matches.length > 0}>
             {matches.map((f) => {
               const state = matchState(f, decisions);
               const decision = decisionFor(f, decisions);
@@ -136,7 +136,7 @@ function Section({ title, check, empty, has, children }: { title: string; check:
       {check.status === "failed" && <p className="mb-3 border-l-4 border-critical pl-4"><strong>This check did not finish.</strong> {check.error}.{check.staleFrom && ` The result below is from ${formatDate(check.staleFrom)}.`}</p>}
       {check.status === "not_available" && <p>Not available from this source.</p>}
       {check.partial && <p className="mb-3 border-l-4 border-medium pl-4"><strong>This check is not complete.</strong> {check.partial}</p>}
-      {check.status === "done" && !has && <p>{check.partial ? partialNewsText(check) : empty}</p>}
+      {check.status === "done" && !has && <p>{check.partial ? partialNewsText(check) : check.note ?? empty}</p>}
       {children}
     </section>
   );

@@ -181,7 +181,7 @@ export async function writeSummary(
   if (complete) {
     const input = {
       vendor: vendorName, risk_rule_that_applied: risk.rule,
-      checks: checks.map((c, i) => ({ id: `C${i + 1}`, check: CHECK_LABELS[c.name], status: c.status, partial: c.partial ?? undefined, older_result_shown_from: c.staleFrom ?? undefined })),
+      checks: checks.map((c, i) => ({ id: `C${i + 1}`, check: CHECK_LABELS[c.name], status: c.status, partial: c.partial ?? undefined, note: c.note ?? undefined, older_result_shown_from: c.staleFrom ?? undefined })),
       findings: findings.map((f) => ({ id: f.ref, kind: f.kind, ...(f.kind === "sanction" && { state: matchState(f, decisions) }), ...(f.kind === "news" ? { ...f.data, urls: undefined, headlines: undefined } : f.data) })),
     };
     const result = await twice(async (problem) => {
@@ -208,7 +208,7 @@ export function templateSummary(findings: Finding[], checks: Check[], decisions:
     const hits = matches.filter((f) => matchState(f, decisions) === state);
     if (hits.length) out.push({ text: `There ${hits.length === 1 ? "is" : "are"} ${count(hits.length, `${words} sanctions match`)}, for ${list([...new Set(hits.map((f) => f.data.subject))])}${state === "possible" ? ". A person needs to review this" : ""}.`, refs: hits.map((f) => f.ref) });
   }
-  if (done("sanctions") && !matches.some((f) => matchState(f, decisions) !== "dismissed")) out.push({ text: "The sanctions check found no open match.", refs: [ref("sanctions")] });
+  if (done("sanctions") && !matches.some((f) => matchState(f, decisions) !== "dismissed")) out.push({ text: checks.find((c) => c.name === "sanctions")?.partial ? "The sanctions check found no open match among the names it covered, but it did not cover every name." : "The sanctions check found no open match.", refs: [ref("sanctions")] });
 
   const [company] = ofKind(findings, "company");
   if (company) {

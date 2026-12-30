@@ -73,7 +73,7 @@ describe("registries", () => {
       ["/company/00445790", { body: profile }],
     );
     const r = await companiesHouse.fetch("00445790");
-    expect(r.company).toMatchObject({ name: "TESCO PLC", status: "active", address: "Tesco House, AL7 1GA", incorporatedOn: "1947-11-27", previousNames: ["OLD PLC"] });
+    expect(r.company).toMatchObject({ name: "TESCO PLC", status: "active", statusText: "Active", address: "Tesco House, AL7 1GA", incorporatedOn: "1947-11-27", previousNames: ["OLD PLC"] });
     expect(r.directors).toEqual({ status: "done", items: [{ name: "Melissa BETHELL", role: "Director", appointedOn: "2018-09-24" }] });
     expect(r.owners).toMatchObject({ status: "done", items: [{ name: "Big Owner Ltd", percentMin: 50 }] });
   });
@@ -81,7 +81,40 @@ describe("registries", () => {
     stub(["/officers", { status: 403 }], ["/persons-with", { status: 404 }], ["/company/00445790", { body: profile }]);
     const r = await companiesHouse.fetch("00445790");
     expect(r.directors.status).toBe("failed");
-    expect(r.owners).toEqual({ status: "done", items: [] });
+    expect(r.owners).toEqual({ status: "done", items: [], note: "The registry lists no owner and gives no reason." });
+  });
+  it("Companies House: names lose their titles, companies keep their commas", async () => {
+    stub(["/officers", { body: { total_results: 4, items: [{ name: "SEVIER, George Edmund, Mr.", officer_role: "director" }, { name: "HEARN, Julian Richard", officer_role: "director" },
+      { name: "SMITH, JONES & CO LIMITED", officer_role: "corporate-director" }, { name: "A B", officer_role: "llp-designated-member" }] } }],
+      ["/persons-with", { body: { total_results: 1, items: [{ name: "Mr Julian Richard Hearn", name_elements: { title: "Mr", forename: "Julian", middle_name: "Richard", surname: "Hearn" }, natures_of_control: ["right-to-share-surplus-assets-75-to-100-percent-limited-liability-partnership"] }] } }],
+      ["/company/1", { body: profile }]);
+    const r = await companiesHouse.fetch("1");
+    expect(r.directors).toMatchObject({ items: [{ name: "George Edmund SEVIER" }, { name: "Julian Richard HEARN" }, { name: "SMITH, JONES & CO LIMITED" }, { role: "LLP designated member" }] });
+    expect(r.owners).toMatchObject({ note: null, items: [{ name: "Julian Richard Hearn", percentMin: 75 }] });
+  });
+  it.each([
+    ["exempt", { exemptions: { psc_exempt_as_trading_on_uk_regulated_market: { items: [{ exempt_from: "2018-06-18" }] } } }, {}, "trade on a public market"],
+    ["an old exemption does not count", { exemptions: { x: { items: [{ exempt_to: "2023-02-02" }] } } }, {}, "gives no reason"],
+    ["states nobody", {}, { items: [{ statement: "no-individual-or-entity-with-signficant-control" }] }, "nobody has significant control"],
+    ["states a problem", {}, { items: [{ statement: "psc-exists-but-not-identified" }] }, "has not named its owners"],
+  ])("Companies House: says why there is no owner: %s", async (_, exemptions, statements, text) => {
+    stub(["/officers", { body: {} }], ["/exemptions", { body: exemptions }], ["control-statements", { body: statements }], ["/persons-with", { body: { items: [] } }], ["/company/1", { body: profile }]);
+    expect((await companiesHouse.fetch("1")).owners).toMatchObject({ status: "done", items: [], note: expect.stringContaining(text) });
+  });
+  it("Companies House: a protected owner is not reported as no owner", async () => {
+    stub(["/officers", { body: {} }], ["/persons-with", { body: { items: [{ kind: "super-secure-person-with-significant-control" }] } }], ["/company/1", { body: profile }]);
+    expect((await companiesHouse.fetch("1")).owners).toMatchObject({ items: [], note: expect.stringContaining("protects the name") });
+  });
+  it("Companies House: stops at the last current officer, but reads every page of a closed company", async () => {
+    const page = (active_count: number) => ({ body: { total_results: 200, active_count, items: Array.from({ length: 100 }, (_, i) => ({ name: `P${i}`, officer_role: "director" })) } });
+    const officerCalls = () => calls.filter((c) => c.url.includes("/officers")).length;
+    const rest: [string, Reply][] = [["/persons-with", { status: 404 }], ["/exemptions", { status: 404 }], ["/company/1", { body: profile }]];
+    stub(["/officers", page(100)], ...rest);
+    await companiesHouse.fetch("1");
+    expect(officerCalls()).toBe(1);
+    stub(["/officers", page(0)], ...rest);
+    await companiesHouse.fetch("1");
+    expect(officerCalls()).toBe(3);
   });
   it("FileSure", async () => {
     stub(["/companies/U7", { body: { meta: { priceChargedPaisa: 500 }, data: { cin: "U7", company: "CARS24", nameHistory: [], masterData: {
@@ -188,7 +221,7 @@ describe("sanctions and news", () => {
   });
   it("reads articles once each and drops unsafe links", async () => {
     const a = (id: string, link: string) => ({ id, timestamp: "2026-04-06T01:10:53Z", headline: "H", body: "<p>Text <b>bold</b></p>", source_link: link });
-    stub(["dilisense", { body: { news_exposures: { regulatory: { category: "regulatory", articles: [a("1", "https://www.n.example/1"), a("2", "javascript:alert(1)")] }, political: { category: "political", articles: [a("1", "https://www.n.example/1")] } } } }]);
+    stub(["dilisense", { body: { news_exposures: { regulatory: { category: "regulatory", articles: [a("1", "https://www.n.example/1"), a("2", "javascript:alert(1)"), a("3", "https://n.example/world/2017/03/28/old-case/")] }, political: { category: "political", articles: [a("1", "https://www.n.example/1")] } } } }]);
     const { articles } = await fetchArticles("Acme", new Date("2026-12-30"));
     expect(articles).toEqual([{ id: "A1", date: "2026-04-06", publisher: "n.example", headline: "H", text: "Text bold", url: "https://www.n.example/1", sourceCategory: "regulatory" }]);
     expect(calls[0].url).toContain("start_date=2024-12-30");

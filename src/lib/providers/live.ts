@@ -98,7 +98,8 @@ export function newsName(legalName: string): string {
 
 export async function fetchArticles(name: string, now = new Date()): Promise<{ articles: Article[]; found: number; received: number; raw: unknown }> {
   const key = requireKey("DILISENSE_API_KEY", "dilisense");
-  const params = new URLSearchParams({ names: newsName(name), start_date: monthsAgo(now, 24), fetch_articles: "true" });
+  const since = monthsAgo(now, 24);
+  const params = new URLSearchParams({ names: newsName(name), start_date: since, fetch_articles: "true" });
   const raw = await fetchJson<DiliResponse>(`https://api.dilisense.com/v1/media/checkEntity?${params}`, { headers: { "x-api-key": key } }, { source: "dilisense", timeoutMs: 45_000 });
   if (!raw.news_exposures) throw new SourceError("dilisense sent an answer without news categories");
   const byUrl = new Map<string, Article>();
@@ -106,6 +107,9 @@ export async function fetchArticles(name: string, now = new Date()): Promise<{ a
     for (const a of articles) {
       // Links end up in the app and the PDF, so only web addresses are accepted.
       if (!/^https?:\/\//.test(a.source_link) || !URL.canParse(a.source_link) || byUrl.has(a.source_link)) continue;
+      // dilisense sometimes dates an old article by the day it was found. The address then still has the real date.
+      const [, year, month] = /\/((?:19|20)\d{2})\/(0?[1-9]|1[0-2])\//.exec(a.source_link) ?? [];
+      if (year && `${year}-${month.padStart(2, "0")}` < since.slice(0, 7)) continue;
       byUrl.set(a.source_link, {
         id: `A${byUrl.size + 1}`, date: a.timestamp.slice(0, 10), publisher: new URL(a.source_link).hostname.replace(/^www\./, ""),
         headline: plain(a.headline), text: plain(a.body ?? "").slice(0, 1_500), url: a.source_link, sourceCategory: category,

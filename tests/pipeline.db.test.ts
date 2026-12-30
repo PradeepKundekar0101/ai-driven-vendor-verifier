@@ -102,6 +102,21 @@ describe("screening", () => {
     expect((await rows("select status from screenings where vendor_id = $1 order by created_at", [id])).map((s) => s.status)).toEqual(["complete", "partial", "partial", "complete"]);
   });
 
+  it("checks at most 50 names for sanctions, owners before directors, and says so", async () => {
+    const id = await vendor("harbour-finch");
+    const base = sample("harbour-finch");
+    let asked: string[] = [];
+    await run(id, { ...base,
+      registry: async () => ({ ...(await base.registry())!, directors: { status: "done", items: Array.from({ length: 80 }, (_, i) => ({ name: `Member ${i}`, role: "LLP member", appointedOn: null })) },
+        owners: { status: "done", items: [{ name: "Owner One", percentMin: 25, percentText: "25%" }] } }),
+      sanctions: async (_, subjects) => { asked = subjects.map((s) => s.name); return { matches: [], hidden: [], source: "Test", sourceUrl: "", raw: {}, costUsd: 0 }; } });
+    expect(asked).toHaveLength(50);
+    expect(asked[1]).toBe("Owner One");
+    const [report] = await reports(id);
+    expect(report.risk_level).toBe("incomplete");
+    expect(report.snapshot.checks.find((c) => c.name === "sanctions")).toMatchObject({ unjudged: 32, partial: expect.stringContaining("50 of 82 names") });
+  });
+
   it("a first check with sources down is Incomplete, never Low", async () => {
     const id = await vendor("harbour-finch");
     await run(id, { ...sample("harbour-finch"), sanctions: async () => { throw new SourceError("OpenSanctions is not connected yet"); } });

@@ -3,6 +3,8 @@ import { isSerious } from "./risk";
 import { ofKind, type Change, type Check, type Company, type Decision, type Finding, type NewsEvent } from "./types";
 
 const headlineKey = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** Registries change capitals now and then. That is not news for anyone. */
+const differs = (a: string | null, b: string | null) => a?.toLowerCase() !== b?.toLowerCase();
 /** The same event can be reported by other sites next month, so any shared link or headline counts. */
 export const sameEvent = (a: NewsEvent, b: NewsEvent) =>
   a.urls.some((u) => b.urls.includes(u)) ||
@@ -30,9 +32,9 @@ export function diffFindings(
     if (before && found) {
       const after = found.data;
       const add = (kind: string, title: string, a: string | null, b: string | null, level: Change["level"] = "low") =>
-        a !== b && changes.push({ kind, level, title, before: a, after: b, sourceUrl: found.sourceUrl });
+        differs(a, b) && changes.push({ kind, level, title, before: a, after: b, sourceUrl: found.sourceUrl });
       const bad = (c: Company) => c.status === "dissolved" || c.status === "insolvent";
-      if (after.status !== before.status || after.statusText !== before.statusText)
+      if (after.status !== before.status || differs(after.statusText, before.statusText))
         add("status", bad(after) && after.status !== before.status ? `Company is now ${after.status}` : "Company status changed",
           before.statusText, after.statusText, bad(after) && after.status !== before.status ? "high" : "low");
       add("name", "Company name changed", before.name, after.name);
@@ -50,7 +52,7 @@ export function diffFindings(
     for (const [key, f] of after) {
       const old = before.get(key);
       if (!old) changes.push({ kind, level: "low", title: `${noun} added`, before: null, after: text(f), sourceUrl: f.sourceUrl });
-      else if (text(old) !== text(f))
+      else if (differs(text(old), text(f)))
         changes.push({ kind, level: "low", title: `${noun} changed`, before: text(old), after: text(f), sourceUrl: f.sourceUrl });
     }
     for (const [key, f] of before)

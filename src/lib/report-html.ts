@@ -9,11 +9,13 @@ export const RISK_STEPS = [["low", "Low"], ["incomplete", "Incomplete"], ["mediu
 export const partialNewsText = (check: Check) =>
   check.unjudged ? "Do not read this as a clean result." : "No negative news was found in the articles that were sent.";
 /** Names only the people who were really checked. */
-export function noMatchText(checks: Check[]): string {
+export function noMatchText(checks: Check[], findings: Finding[]): string {
   const has = (name: Check["name"]) => checks.some((c) => c.name === name && c.status === "done");
   const missing = [!has("directors") && "directors", !has("ownership") && "owners"].filter(Boolean);
-  const checked = ["the company", has("directors") && "its listed directors", has("ownership") && "its listed owners"].filter((x): x is string => !!x);
-  return `No match was found for ${new Intl.ListFormat("en").format(checked)}.${missing.length ? ` The ${missing.join(" and ")} were not checked, because the registry source did not give them.` : ""}`;
+  const directors = ofKind(findings, "director").length > 0, owners = ofKind(findings, "owner").length > 0;
+  const checked = ["the company", has("directors") && directors && "its listed directors", has("ownership") && owners && "its listed owners"].filter((x): x is string => !!x);
+  const none = [has("directors") && !directors && "director", has("ownership") && !owners && "owner"].filter(Boolean);
+  return `No match was found for ${new Intl.ListFormat("en").format(checked)}.${missing.length ? ` The ${missing.join(" and ")} were not checked, because the registry source did not give them.` : ""}${none.length ? ` The registry lists no ${none.join(" or ")} to check.` : ""}`;
 }
 export const MATCH_TEXT = { confirmed: "Confirmed", possible: "Possible, needs review", dismissed: "Not a match" } as const;
 
@@ -37,7 +39,7 @@ export function reportHtml(r: Report): string {
     if (c.status === "failed") return `<p class="warn">This check did not finish: ${esc(c.error)}.${c.staleFrom ? ` The result below is from ${formatDate(c.staleFrom)}.` : ""}</p>`;
     if (c.status === "not_available") return `<p>Not available from this source.</p>`;
     if (c.partial) return `<p class="warn">${esc(c.partial)}</p>${has ? "" : `<p>${partialNewsText(c)}</p>`}`;
-    return has ? "" : `<p>${nothing}</p>`;
+    return has ? "" : `<p>${c.note ? esc(c.note) : nothing}</p>`;
   };
 
   const company = ofKind(findings, "company")[0];
@@ -87,7 +89,7 @@ ${directors.length ? table(["Name", "Role", "Appointed", "Source"], directors.ma
 <h2>Ownership</h2>${state(check("ownership"), "The registry lists no owner.", owners.length > 0)}
 ${owners.length ? table(["Owner", "Share", "Source"], owners.map((f) => [name(f.data.name), esc(f.data.percentText ?? "Not stated"), src(f)]), [48, 27, 25]) : ""}
 ${relatives.length ? `<h3>Group companies</h3>${table(["Company", "Relation", "LEI", "Source"], relatives.map((f) => [name(f.data.name), esc(capitalize(f.data.relation)), esc(f.data.lei), src(f)]), [36, 18, 28, 18])}` : ""}
-<h2>Sanctions</h2>${state(check("sanctions"), noMatchText(checks), sanctions.length > 0)}${matchBlock}
+<h2>Sanctions</h2>${state(check("sanctions"), noMatchText(checks, findings), sanctions.length > 0)}${matchBlock}
 <h2>Negative news</h2>${state(check("news"), "No negative news about this company was found in the last 24 months.", news.length > 0)}
 ${news.length ? table(["Date", "Event", "Category", "Source"], news.map((f) => [formatDate(f.data.date), `${esc(f.data.line)}${f.data.urls.length > 1 ? `<br>${f.data.urls.slice(1).filter(safeUrl).map((u, i) => link(u, `Article ${i + 2}`)).join(", ")}` : ""}`, `${esc(capitalize(f.data.category))}, ${f.data.stage}`, src(f)]), [14, 44, 19, 23]) : ""}
 ${r.version > 1 ? `<h2>Changes since the last report</h2>${changes === null ? "<p>This version records a match decision. No check was run again.</p>" : changes.length ? table(["Change", "Before", "After"], changes.map(changeText), [32, 34, 34]) : "<p>Nothing changed.</p>"}` : ""}

@@ -20,7 +20,9 @@ export type Check = {
   staleFrom?: string | null;
   /** Set when a finished check did not cover everything the source has. It says what is missing. */
   partial?: string | null;
-  /** Items the source sent that nobody and nothing has judged. More than 0 means the check is not finished. */
+  /** Why a finished check has nothing to list, in the words of the source. */
+  note?: string | null;
+  /** Items that nobody and nothing has judged. More than 0 means the check is not finished. */
   unjudged?: number;
 };
 

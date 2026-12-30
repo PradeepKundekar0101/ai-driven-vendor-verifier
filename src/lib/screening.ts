@@ -61,7 +61,7 @@ export async function runScreening(screeningId: string, { sources, complete }: O
   const drafts: Draft[] = [];
   const save = async (name: CheckName, status: Check["status"], extra: Partial<Check> & { raw?: unknown; costUsd?: number } = {}) => {
     const finished = status !== "running";
-    const check: Check = { name, status, source: extra.source ?? null, sourceUrl: extra.sourceUrl ?? null, error: extra.error ?? null, partial: extra.partial ?? null, unjudged: extra.unjudged ?? 0, fetchedAt: finished ? new Date().toISOString() : null };
+    const check: Check = { name, status, source: extra.source ?? null, sourceUrl: extra.sourceUrl ?? null, error: extra.error ?? null, partial: extra.partial ?? null, note: extra.note ?? null, unjudged: extra.unjudged ?? 0, fetchedAt: finished ? new Date().toISOString() : null };
     if (status === "failed") {
       const old = previous?.snapshot.checks.find((c) => c.name === name);
       // Keep the last good result, with its own date.
@@ -122,19 +122,21 @@ export async function runScreening(screeningId: string, { sources, complete }: O
       const errorOf = (s: typeof record.directors | typeof record.owners) => (s.status === "failed" ? s.error : null);
       await save("registry", "done", { ...origin, raw: record.raw, costUsd: record.costUsd });
       await save("directors", record.directors.status, { ...origin, error: errorOf(record.directors) });
-      await save("ownership", record.owners.status, { ...origin, error: errorOf(record.owners) ?? groupProblem });
+      await save("ownership", record.owners.status, { ...origin, error: errorOf(record.owners) ?? groupProblem, note: record.owners.status === "done" ? record.owners.note : null });
     });
 
     await guard(["sanctions"], async () => {
       const company = known();
+      const everyone = subjectsOf(company?.name ?? vendor.name, drafts);
+      const skipped = Math.max(0, everyone.length - MAX_SANCTIONS_NAMES);
       const result = await from.sanctions(
         { name: company?.name ?? vendor.name, country: vendor.country, registrationNumber: company?.registrationNumber ?? vendor.registration_number, lei: company?.lei ?? vendor.lei },
-        subjectsOf(company?.name ?? vendor.name, drafts));
+        everyone.slice(0, MAX_SANCTIONS_NAMES));
       const origin = { source: result.source, sourceUrl: result.sourceUrl };
       for (const { id, sourceUrl, ...data } of result.matches)
         found({ check: "sanctions", kind: "sanction", key: `sanction:${id}`, title: `${data.subject}: ${data.entityName}`, source: result.source, sourceUrl, data });
       if (result.hidden.length) await audit(vendor.org_id, null, "sanctions.hidden_matches", vendor.name, { screeningId, matches: result.hidden });
-      await save("sanctions", "done", { ...origin, raw: result.raw, costUsd: result.costUsd });
+      await save("sanctions", "done", { ...origin, unjudged: skipped, partial: skipped ? `${MAX_SANCTIONS_NAMES} of ${everyone.length} names were checked: the company, then its owners, then its directors in registry order.` : null, raw: result.raw, costUsd: result.costUsd });
     });
   };
 
@@ -160,6 +162,8 @@ export async function runScreening(screeningId: string, { sources, complete }: O
   await buildReport(vendor, screeningId, complete, async () => ({ findings, checks: CHECKS.map((n) => checks.get(n)!), compare: true }));
 }
 
+/** Every name is billed, about $0.08. A large partnership has hundreds of members. */
+const MAX_SANCTIONS_NAMES = 50;
 /** Everyone the sanctions check covers, once each. An owner counts before a director, because the share matters for risk. */
 function subjectsOf(companyName: string, drafts: Draft[]): Subject[] {
   const subjects = new Map<string, Subject>([[slug(companyName), { name: companyName, type: "company", ownerPercent: null }]]);

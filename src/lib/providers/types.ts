@@ -14,7 +14,7 @@ export type Candidate = {
 };
 
 /** One part of a record: found, not offered by the source, or failed. The three are never mixed up. */
-export type Section<T> = { status: "done"; items: T[] } | { status: "not_available" } | { status: "failed"; error: string };
+export type Section<T> = { status: "done"; items: T[]; note?: string | null } | { status: "not_available" } | { status: "failed"; error: string };
 export type RegistryRecord = {
   company: Company;
   directors: Section<Director>;

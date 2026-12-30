@@ -17,6 +17,8 @@ const sanction = (over: Partial<SanctionsMatch> = {}, key = "sanction:acme:Q1") 
   ...base, check: "sanctions" as const, kind: "sanction" as const, key,
   data: { subject: "Acme", subjectType: "company", ownerPercent: null, entityName: "ACME", lists: ["OFAC"], score: 0.8, reason: "", result: "possible", sourceHash: "h1", ...over } as SanctionsMatch,
 });
+const director: Finding = { ...base, check: "directors", kind: "director", key: "director:a", data: { name: "A", role: "Director", appointedOn: null } };
+const owner: Finding = { ...base, check: "ownership", kind: "owner", key: "owner:b", data: { name: "B", percentMin: 75, percentText: "75%" } };
 const news = (over = {}): Finding => ({
   ...base, check: "news", kind: "news", key: "news:1",
   data: { date: "2026-06-01", publisher: "Daily", category: "fraud", stage: "accused", line: "Accused of fraud", urls: ["https://a.example/1"], headlines: ["Acme accused"], ...over },
@@ -27,8 +29,9 @@ const level = (f: Finding[], c = checks(), d: Decision[] = []) => assessRisk(f, 
 
 describe("a check that did not cover everything", () => {
   it("says which people were screened for sanctions", () => {
-    expect(noMatchText(checks())).toBe("No match was found for the company, its listed directors, and its listed owners.");
-    expect(noMatchText(checks({ directors: "not_available", ownership: "failed" }))).toBe("No match was found for the company. The directors and owners were not checked, because the registry source did not give them.");
+    expect(noMatchText(checks(), [director, owner])).toBe("No match was found for the company, its listed directors, and its listed owners.");
+    expect(noMatchText(checks(), [director])).toBe("No match was found for the company and its listed directors. The registry lists no owner to check.");
+    expect(noMatchText(checks({ directors: "not_available", ownership: "failed" }), [])).toBe("No match was found for the company. The directors and owners were not checked, because the registry source did not give them.");
   });
   it("is never plain low, and names what is missing", () => {
     const partial = checks().map((c) => (c.name === "news" ? { ...c, partial: "Sent 10 of 1,255." } : c));
@@ -102,6 +105,7 @@ describe("changes", () => {
   it("reports nothing when nothing changed", () => {
     const f = [company(), director("A"), sanction(), news()];
     expect(diffFindings(run(f), run(f), [])).toEqual([]);
+    expect(diffFindings(run([company({ statusText: "active" })]), run([company({ statusText: "Active" })]), [])).toEqual([]);
   });
   it("sets the PRD alert levels", () => {
     const out = diffFindings(run([company()]), run([company({ status: "insolvent", statusText: "Insolvency", address: "2 Road" }), director("B"), sanction(), news()]), []);
