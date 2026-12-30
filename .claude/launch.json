@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "vendor-screening", "runtimeExecutable": "pnpm", "runtimeArgs": ["dev"], "port": 3060 }
+  ]
+}

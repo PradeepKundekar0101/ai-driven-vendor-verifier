@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fetchGroup } from "@/lib/providers/gleif";
+import { fetchJson, NotFoundError } from "@/lib/providers/http";
+import { checkSanctions, fetchArticles } from "@/lib/providers/live";
+import { acraOpenData, companiesHouse, diditLite, fileSure, handelsregister, openSosData, registryFor, toIsoDate, toStatus } from "@/lib/providers/registries";
+
+// Payloads copy the shapes in each provider's public documentation.
+type Reply = { status?: number; body?: unknown; headers?: Record<string, string> } | Error;
+const calls: { url: string; init: RequestInit }[] = [];
+function stub(...routes: [match: string, ...replies: Reply[]][]) {
+  vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    const route = routes.find(([match]) => url.includes(match));
+    if (!route) throw new Error(`no stub for ${url}`);
+    const reply = (route.length > 2 ? route.splice(1, 1)[0] : route[1]) as Reply;
+    if (reply instanceof Error) throw reply;
+    return new Response(JSON.stringify(reply.body ?? {}), { status: reply.status ?? 200, headers: reply.headers });
+  });
+}
+beforeEach(() => {
+  calls.length = 0;
+  for (const key of ["COMPANIES_HOUSE", "FILESURE", "HANDELSREGISTER", "OPENSOSDATA", "DIDIT", "OPENSANCTIONS", "DILISENSE"]) vi.stubEnv(`${key}_API_KEY`, "test-key");
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+describe("retries", () => {
+  const get = () => fetchJson("https://x.example/", {}, { source: "X", waitMs: 1 });
+  it("retries a rate limit, a 5xx and a network error", async () => {
+    stub(["x.example", { status: 429 }, { status: 503 }, { body: { ok: 1 } }]);
+    expect(await get()).toEqual({ ok: 1 });
+    stub(["x.example", new TypeError("network"), { body: { ok: 2 } }]);
+    expect(await get()).toEqual({ ok: 2 });
+  });
+  it("stops after 3 attempts, and does not repeat a refused request", async () => {
+    stub(["x.example", { status: 500 }]);
+    await expect(get()).rejects.toThrow("X answered with status 500");
+    expect(calls).toHaveLength(3);
+    stub(["x.example", { status: 401 }]);
+    await expect(get()).rejects.toThrow("401");
+    expect(calls).toHaveLength(4);
+    stub(["x.example", { status: 404 }]);
+    await expect(get()).rejects.toThrow(NotFoundError);
+  });
+  it("gives up on a slow source", async () => {
+    vi.stubGlobal("fetch", (_: string, init: RequestInit) => new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason))));
+    await expect(fetchJson("https://x.example", {}, { source: "X", timeoutMs: 20, waitMs: 1 })).rejects.toThrow("did not answer");
+  });
+});
+
+describe("status and dates", () => {
+  it.each([
+    ["Active", "active"], ["Live Company", "active"], ["GOOD STANDING", "active"], ["INACTIVE", "dissolved"], ["Struck Off", "dissolved"],
+    ["Under Process of Striking Off", "dissolved"], ["Not Active", "dissolved"], ["Not in good standing", "unknown"], ["administration", "insolvent"],
+    ["voluntary-arrangement", "insolvent"], ["In Liquidation - Creditors' Voluntary Winding Up", "insolvent"], ["INSOLVENT", "insolvent"], ["", "unknown"],
+  ])("%s is %s", (text, status) => expect(toStatus(text)).toBe(status));
+  it("reads MCA and ISO dates", () => {
+    expect(toIsoDate("08/12/2015")).toBe("2015-08-12");
+    expect(toIsoDate("2003-04-15T00:00:00")).toBe("2003-04-15");
+    expect(toIsoDate("soon")).toBeNull();
+  });
+});
+
+describe("registries", () => {
+  const profile = { company_name: "TESCO PLC", company_number: "00445790", company_status: "active", date_of_creation: "1947-11-27", registered_office_address: { address_line_1: "Tesco House", postal_code: "AL7 1GA" }, previous_company_names: [{ name: "OLD PLC" }] };
+  it("Companies House: current directors and owners with share bands", async () => {
+    stub(
+      ["/officers", { body: { total_results: 3, items: [
+        { name: "BETHELL, Melissa", officer_role: "director", appointed_on: "2018-09-24" },
+        { name: "GONE, Al", officer_role: "director", resigned_on: "2020-01-01" }, { name: "TAYLOR, Chris", officer_role: "secretary" }] } }],
+      ["/persons-with", { body: { total_results: 2, items: [
+        { name: "Big Owner Ltd", natures_of_control: ["voting-rights-75-to-100-percent", "ownership-of-shares-50-to-75-percent"] }, { name: "Old", ceased_on: "2019-01-01" }] } }],
+      ["/company/00445790", { body: profile }],
+    );
+    const r = await companiesHouse.fetch("00445790");
+    expect(r.company).toMatchObject({ name: "TESCO PLC", status: "active", address: "Tesco House, AL7 1GA", incorporatedOn: "1947-11-27", previousNames: ["OLD PLC"] });
+    expect(r.directors).toEqual({ status: "done", items: [{ name: "Melissa BETHELL", role: "Director", appointedOn: "2018-09-24" }] });
+    expect(r.owners).toMatchObject({ status: "done", items: [{ name: "Big Owner Ltd", percentMin: 50 }] });
+  });
+  it("Companies House: a failing officer list does not look like an empty one", async () => {
+    stub(["/officers", { status: 403 }], ["/persons-with", { status: 404 }], ["/company/00445790", { body: profile }]);
+    const r = await companiesHouse.fetch("00445790");
+    expect(r.directors.status).toBe("failed");
+    expect(r.owners).toEqual({ status: "done", items: [] });
+  });
+  it("FileSure", async () => {
+    stub(["/companies/U7", { body: { meta: { priceChargedPaisa: 500 }, data: { cin: "U7", company: "CARS24", nameHistory: [], masterData: {
+      companyData: { llpStatus: "Active", dateOfIncorporation: "08/12/2015", MCAMDSCompanyAddress: [{ addressType: "Registered Address", streetAddress: "10th Floor", city: "Gurugram", state: "Haryana", postalCode: "122001" }] },
+      directorData: [{ FirstName: "GAJENDRA", MiddleName: "", LastName: "JANGID", dateOfAppointment: "12/09/2022", MCAUserRole: [{ cin: "U7", designation: "Director", cessationDate: "" }] },
+        { FirstName: "LEFT", LastName: "ALREADY", MCAUserRole: [{ cin: "U7", designation: "Director", cessationDate: "01/01/2020" }] }] } } } }]);
+    const r = await fileSure.fetch("U7");
+    expect(r.company).toMatchObject({ incorporatedOn: "2015-08-12", address: "10th Floor, Gurugram, Haryana, 122001" });
+    expect(r.directors).toEqual({ status: "done", items: [{ name: "GAJENDRA JANGID", role: "Director", appointedOn: "2022-12-09" }] });
+    expect(r.owners.status).toBe("not_available");
+    expect(r.costUsd).toBeCloseTo(0.0556, 3);
+  });
+  it("ACRA", async () => {
+    stub(["data.gov.sg", { body: { success: true, result: { records: [{ uen: "2013", entity_name: "GRABTAXI", entity_status_description: "Live Company", registration_incorporation_date: "2013-06-14", block: "3", street_name: "MEDIA CLOSE", level_no: "01", unit_no: "03/06", postal_code: "138498", former_entity_name1: "MYTEKSI", former_entity_name2: "na" }] } } }]);
+    const r = await acraOpenData.fetch("G:2013");
+    expect(r.company).toMatchObject({ status: "active", address: "3 MEDIA CLOSE, #01-03/06, Singapore 138498", previousNames: ["MYTEKSI"] });
+    expect(r.directors.status).toBe("not_available");
+  });
+  it("handelsregister.ai: shares, and no list for an AG", async () => {
+    const org = { entity_id: "e", name: "Hetzner Online GmbH", status: "ACTIVE", registration: { court: "Ansbach", register_type: "HRB", register_number: "6089" }, address: { street: "Industriestraße", house_number: "25", postal_code: "91710", city: "Gunzenhausen" },
+      related_persons: { current: [{ name: "Martin H", role: { label: "MANAGING_DIRECTOR", en: { long: "Managing director" } }, start_date: "2019-01-04" }, { name: "P P", role: { label: "PROCURA" } }] } };
+    stub(["fetch-organization", { body: { ...org, shareholders: { entries: [{ shareholder: { entity_name: "ENSoXX GmbH" }, contribution_ratio: 0.945 }] } } }, { body: { ...org, shareholders: null } }]);
+    const r = await handelsregister.fetch("e");
+    expect(r.company.registrationNumber).toBe("Ansbach HRB 6089");
+    expect(r.directors).toMatchObject({ items: [{ name: "Martin H", role: "Managing director" }] });
+    expect(r.owners).toMatchObject({ items: [{ name: "ENSoXX GmbH", percentMin: 94.5, percentText: "94.5%" }] });
+    expect((await handelsregister.fetch("e")).owners.status).toBe("not_available");
+  });
+  it("OpenSOSData: needs a state, and refuses a different company with the same name", async () => {
+    await expect(openSosData.search({ name: "Apple", country: "US" })).rejects.toThrow("US state");
+    stub(["opensosdata", { body: { success: true, cost: 0.1, data: { entityName: "APPLE INC", entityId: "111", status: "Active", officers: [] } } }]);
+    expect((await openSosData.fetch(JSON.stringify(["DE", "APPLE INC", "111"]))).directors.status).toBe("not_available");
+    await expect(openSosData.fetch(JSON.stringify(["DE", "APPLE INC", "222"]))).rejects.toThrow("different company");
+  });
+  it("Didit: a missing officer section is a failure, a pending one too", async () => {
+    const r = { data_resolved: true, company_name: "X LLC", registry_status: "active", officers: [] };
+    stub(["select", { body: { kyb_registry: { ...r, registry_data: { section_errors: { officers: { status_code: 500 } } } } } }, { body: { kyb_registry: { ...r, data_resolved: false } } }]);
+    expect((await diditLite.fetch("k")).directors.status).toBe("failed");
+    await expect(diditLite.fetch("k")).rejects.toThrow("still fetching");
+  });
+  it("picks the registry by country, and GLEIF stands in without a key", () => {
+    expect(registryFor("FR").source.id).toBe("didit");
+    vi.stubEnv("COMPANIES_HOUSE_API_KEY", "");
+    expect(registryFor("GB")).toMatchObject({ source: { id: "gleif" }, standsInFor: "Companies House" });
+  });
+  it("GLEIF: no parent is not an error", async () => {
+    const child = { id: "L2", attributes: { entity: { legalName: { name: "Child" } } } };
+    stub(["parent", { status: 404 }], ["direct-children", { body: { data: [child] } }]);
+    expect((await fetchGroup({ registrationNumber: null, lei: "L1" }, "GB"))?.relatives).toEqual([{ name: "Child", lei: "L2", relation: "child company" }]);
+    expect(await fetchGroup({ registrationNumber: null, lei: null }, "GB")).toBeNull();
+  });
+});
+
+describe("sanctions and news", () => {
+  const vendor = { name: "Acme", country: "GB", registrationNumber: "12345", lei: null };
+  const subjects = [{ name: "Acme", type: "company" as const, ownerPercent: null }, { name: "Jo Bloggs", type: "director" as const, ownerPercent: null }];
+  const entity = (over = {}) => ({ id: "Q1", caption: "ACME", score: 0.6, datasets: ["us_ofac_sdn"], last_change: "2026-01-01", properties: { jurisdiction: ["gb"], registrationNumber: ["00012345"] }, ...over });
+  it("confirms by ID, hides low scores, and never confirms a person", async () => {
+    stub(["opensanctions", { body: { responses: { 0: { results: [entity(), entity({ id: "Q2", properties: {} })] }, 1: { results: [entity({ id: "Q3", score: 1 })] } } } }]);
+    const { matches, costUsd } = await checkSanctions(vendor, subjects);
+    expect(matches.map((m) => [m.id, m.result])).toEqual([["acme:Q1", "confirmed"], ["jo-bloggs:Q3", "possible"]]);
+    expect(costUsd).toBeCloseTo(0.156);
+  });
+  it("fails when one name has no answer", async () => {
+    stub(["opensanctions", { body: { responses: { 0: { results: [] } } } }]);
+    await expect(checkSanctions(vendor, subjects)).rejects.toThrow("every name");
+  });
+  it("reads articles once each and drops unsafe links", async () => {
+    const a = (id: string, link: string) => ({ id, timestamp: "2026-04-06T01:10:53Z", headline: "H", body: "<p>Text <b>bold</b></p>", source_link: link });
+    stub(["dilisense", { body: { news_exposures: { regulatory: { category: "regulatory", articles: [a("1", "https://www.n.example/1"), a("2", "javascript:alert(1)")] }, political: { category: "political", articles: [a("1", "https://www.n.example/1")] } } } }]);
+    const { articles } = await fetchArticles("Acme", new Date("2026-12-30"));
+    expect(articles).toEqual([{ id: "A1", date: "2026-04-06", publisher: "n.example", headline: "H", text: "Text bold", url: "https://www.n.example/1", sourceCategory: "regulatory" }]);
+    expect(calls[0].url).toContain("start_date=2024-12-30");
+  });
+  it("says clearly that a source is not connected", async () => {
+    vi.stubEnv("OPENSANCTIONS_API_KEY", "");
+    await expect(checkSanctions(vendor, subjects)).rejects.toThrow("OpenSanctions is not connected yet");
+  });
+});

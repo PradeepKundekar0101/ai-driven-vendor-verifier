@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-schibsted), system-ui, "Noto Sans", "Noto Sans Arabic", "Noto Sans Devanagari", "PingFang SC", sans-serif;
+  --color-ink: #1c1b3a;
+  --color-muted: #55547a;
+  --color-line: #d9d9e6;
+  --color-field: #8584a6;
+  --color-wash: #f3f3fa;
+  --color-brand: #3431a8;
+  --color-low: #1d7044;
+  --color-incomplete: #5b5f73;
+  --color-medium: #8a5d00;
+  --color-high: #b8430a;
+  --color-critical: #a10f35;
+}
+
+@layer base {
+  body { @apply bg-white font-sans text-[15px] leading-normal text-ink antialiased; }
+  h1 { @apply text-[2rem] font-bold leading-tight tracking-[-0.02em] text-balance; }
+  h2 { @apply text-xl font-bold tracking-[-0.01em]; }
+  h3 { @apply font-semibold; }
+  a { @apply underline-offset-[3px]; }
+  button, summary, select { @apply cursor-pointer; }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+  th { @apply text-left text-sm font-semibold text-muted; }
+}
+
+@layer components {
+  .btn { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-field bg-white px-4 py-2 font-semibold no-underline hover:border-ink disabled:cursor-not-allowed disabled:opacity-60; }
+  .btn-primary { @apply border-brand bg-brand text-white hover:border-ink hover:bg-ink; }
+  .btn-danger { @apply border-critical text-critical hover:bg-critical hover:text-white; }
+  .input { @apply min-h-10 w-full rounded-md border border-field bg-white px-3 py-2 text-ink placeholder:text-muted; }
+  select.input { @apply appearance-none bg-no-repeat pr-9; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%231c1b3a' stroke-width='2'%3E%3Cpath d='m1 1 5 5 5-5'/%3E%3C/svg%3E"); background-position: right 0.75rem center; }
+  .label { @apply mb-1 block font-semibold; }
+  .hint { @apply text-sm text-muted; }
+  .link { @apply font-medium text-brand underline hover:text-ink; }
+  .cells td, .cells th { @apply border-b border-line py-3 pr-3 align-top last:pr-0 sm:pr-4; }
+  .cells tbody tr:last-child td { @apply border-b-0; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
