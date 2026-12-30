@@ -46,7 +46,7 @@ Put the keys in `.env.local` and restart both programs.
 | --- | --- | --- |
 | `OPENSANCTIONS_API_KEY` | Sanctions check | The check fails and the report is Incomplete |
 | `DILISENSE_API_KEY` | Negative news | The check fails and the report is Incomplete |
-| `ANTHROPIC_API_KEY` | News sorting and a written summary | Only articles with the company in the headline count, the report says how many were not judged, and the summary comes from a fixed template |
+| `ANTHROPIC_API_KEY` | News sorting and a written summary, about $0.02 to $0.15 per report | Only articles with the company in the headline count, the report says how many were not judged, and the summary comes from a fixed template |
 | `COMPANIES_HOUSE_API_KEY` | UK registry | GLEIF stands in |
 | `FILESURE_API_KEY` | India registry | GLEIF stands in |
 | `HANDELSREGISTER_API_KEY` | Germany registry | GLEIF stands in |

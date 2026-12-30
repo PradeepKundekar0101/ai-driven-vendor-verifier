@@ -19,6 +19,7 @@ const admin = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.SUPABASE_SECRET_KEY
 const browser = await chromium.launch();
 const problems = new Set<string>();
 let failed = 0;
+const REPORT = { timeout: 60_000 }; // a report includes two live AI calls when there is a key
 const ok = (name: string, pass: boolean, got: unknown = "") => { if (!pass) failed++; console.log(pass ? "PASS" : "FAIL", name, pass ? "" : got); };
 
 type Account = { id: string; org: string; email: string; password: string };
@@ -36,11 +37,11 @@ async function sample(org: string, name: string): Promise<string> {
     `insert into vendors (org_id, name, country, region, registration_number, registry_source, registry_ref, identity_key, is_sample)
      values ($1, $2, $3, $4, $5, 'sample', $6, $7, true) returning id`, [org, s.name, s.country, s.region ?? null, s.registrationNumber, s.id, identityKey(s)]);
   await startScreening(id, "new");
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 240; i++) {
     if ((await rows("select 1 from reports where vendor_id = $1", [id])).length) return id;
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error("No report after 20 seconds. Is the worker running?");
+  throw new Error("No report after 60 seconds. Is the worker running?");
 }
 async function page(width = 1280, height = 900) {
   const context = await browser.newContext({ viewport: { width, height } });
@@ -73,7 +74,7 @@ const flows: Record<string, () => Promise<void>> = {
     ok("note is required", await p.getByRole("button", { name: "Not a match" }).isVisible());
     await p.getByLabel(/Say how you know/).fill("Different birth date and nationality in the passport copy.");
     await p.getByRole("button", { name: "Not a match" }).click();
-    await p.getByRole("link", { name: `Version ${before + 1} as A4 PDF` }).waitFor();
+    await p.getByRole("link", { name: `Version ${before + 1} as A4 PDF` }).waitFor(REPORT);
     ok("dismissed match lowers the risk", (await p.locator("[aria-current]").textContent()) === "Low", await p.locator("[aria-current]").textContent());
     const pdf = await p.request.get(`${base}${await p.getByRole("link", { name: `Version ${before + 1} as A4 PDF` }).getAttribute("href")}`);
     ok("PDF opens through a signed link", (await pdf.body()).subarray(0, 4).toString() === "%PDF", pdf.status());
@@ -85,7 +86,7 @@ const flows: Record<string, () => Promise<void>> = {
     await p.getByRole("button", { name: "Refresh now" }).click();
     await p.getByRole("heading", { name: "Checking for changes" }).waitFor(); await p.waitForTimeout(900);
     await p.screenshot({ path: `${out}/progress.png` });
-    await p.getByRole("link", { name: "Version 2 as A4 PDF" }).waitFor();
+    await p.getByRole("link", { name: "Version 2 as A4 PDF" }).waitFor(REPORT);
       await p.goto(`${base}/alerts`); await p.getByText("Unread").first().waitFor();
     await p.screenshot({ path: `${out}/alerts.png`, fullPage: true });
     await p.getByRole("button", { name: "Mark all as read" }).click(); await p.getByText("Unread").first().waitFor({ state: "detached" });
@@ -113,7 +114,7 @@ const flows: Record<string, () => Promise<void>> = {
     // An analyst path: a sample search by the new organization, start, then delete.
     await p.goto(`${base}/vendors/new`); await p.getByLabel("Company name").fill("Calderwyn"); await p.getByLabel("Country").selectOption("GB"); await p.getByRole("button", { name: "Find company" }).click();
     await p.getByRole("radio").first().check(); await p.screenshot({ path: `${out}/candidates.png`, fullPage: true });
-    await p.getByRole("button", { name: "Start screening" }).click(); await p.waitForURL(/vendors\/[0-9a-f-]{36}/); await p.getByRole("link", { name: "Version 1 as A4 PDF" }).waitFor(); const url = p.url();
+    await p.getByRole("button", { name: "Start screening" }).click(); await p.waitForURL(/vendors\/[0-9a-f-]{36}/); await p.getByRole("link", { name: "Version 1 as A4 PDF" }).waitFor(REPORT); const url = p.url();
     await p.goto(`${base}/vendors/new`); await p.getByLabel("Company name").fill("Calderwyn"); await p.getByLabel("Country").selectOption("GB"); await p.getByRole("button", { name: "Find company" }).click(); await p.getByRole("radio").first().check(); await p.getByRole("button", { name: "Start screening" }).click(); await p.waitForURL(url); ok("the same company opens the existing vendor", true);
     await p.locator("textarea[name=notes]").fill("Call them in January."); await p.getByRole("button", { name: "Save notes" }).click(); await p.getByText("Notes saved.").waitFor(); ok("notes are saved", true);
     await p.getByRole("button", { name: "Pause monthly checks" }).click(); await p.getByRole("button", { name: "Resume monthly checks" }).waitFor(); ok("pause works", true);

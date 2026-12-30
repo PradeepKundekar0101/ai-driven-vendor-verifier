@@ -7,26 +7,22 @@ import { CHECK_LABELS, NEWS_CATEGORIES, ofKind, type Check, type Decision, type 
 
 const PROMPT_VERSION = "2026-12-30";
 export const TEMPLATE_MODEL = "fixed template";
-const SORT_MODEL = "claude-haiku-5-5";
-const WRITE_MODEL = "claude-sonnet-5-6";
-const USD_PER_TOKEN: Record<string, [input: number, output: number]> = {
-  [SORT_MODEL]: [0.1e-6, 0.5e-6],
-  [WRITE_MODEL]: [2e-6, 10e-6],
-};
+// The PRD planned Haiku for sorting. On 60 real articles it found 4 to 9 events from run to run, Sonnet found the same 7 every time.
+const MODEL = "claude-sonnet-5-6";
+const USD_PER_TOKEN = { input: 2e-6, output: 10e-6 };
 const MAX_USD_PER_REPORT = 0.5;
 
-export type Complete = <T>(call: { model: string; system: string; input: unknown; schema: z.ZodType<T>; maxTokens: number }) => Promise<{ output: T; costUsd: number }>;
+export type Complete = <T>(call: { system: string; input: unknown; schema: z.ZodType<T>; maxTokens: number }) => Promise<{ output: T; costUsd: number }>;
 
 /** The only place that talks to a model vendor. */
-const callClaude: Complete = async ({ model, system, input, schema, maxTokens }) => {
+const callClaude: Complete = async ({ system, input, schema, maxTokens }) => {
   const res = await new Anthropic({ timeout: 60_000 }).messages.parse({
-    model, system, max_tokens: maxTokens,
+    model: MODEL, system, max_tokens: maxTokens,
     messages: [{ role: "user", content: JSON.stringify(input) }],
     output_config: { effort: "low", format: zodOutputFormat(schema) },
   });
   if (res.stop_reason !== "end_turn" || !res.parsed_output) throw new Error(`no usable output: ${res.stop_reason}`);
-  const [inUsd, outUsd] = USD_PER_TOKEN[model];
-  return { output: res.parsed_output, costUsd: res.usage.input_tokens * inUsd + res.usage.output_tokens * outUsd };
+  return { output: res.parsed_output, costUsd: res.usage.input_tokens * USD_PER_TOKEN.input + res.usage.output_tokens * USD_PER_TOKEN.output };
 };
 export const defaultComplete = () => (process.env.ANTHROPIC_API_KEY ? callClaude : null);
 
@@ -59,22 +55,27 @@ const SortSchema = z.object({
   events: z.array(z.object({
     article_ids: z.array(z.string()),
     known_event: z.string().nullable(),
+    vendor_role: z.enum(["responsible", "victim", "bystander"]),
     category: z.enum(NEWS_CATEGORIES),
     stage: z.enum(["reported", "accused", "charged", "convicted"]),
     line: z.string(),
   })),
-  not_about_vendor: z.array(z.string()),
+  left_out: z.array(z.string()),
 });
 type Sorted = z.infer<typeof SortSchema>;
 
 const SORT_PROMPT = `You sort news articles for a company risk report.
 ${DATA_RULE}
 For every article, decide whether it is about the vendor or about a different company with a similar name. Use the country, address and registration number to decide.
-Put articles about the vendor into events. Articles about the same real-world event go into one event.
+Put articles that report something negative about the vendor into events. Articles about the same real-world event go into one event.
+vendor_role says what the vendor did in the event:
+- responsible: the vendor, its subsidiary, or its current or former managers or staff acting for it are accused, investigated, sued, fined, charged, convicted or criticised.
+- victim: someone else harmed the vendor, for example by stealing from it or cheating it.
+- bystander: the claims are about another party, such as a customer, supplier, auditor or competitor, and the vendor is only connected to it.
 If an event is the same as one in known_events, give that event's id in known_event. Otherwise use null.
 stage is the strongest fact the articles state: convicted, charged, accused, or reported when no one is accused.
-line is one plain English sentence of at most 25 words in your own words. Say "accused of", "charged with" or "convicted of" exactly as the articles support. Never present an accusation as proven.
-Put every other article id into not_about_vendor. Every article id must appear exactly once.`;
+line is one plain English sentence of at most 25 words in your own words. Say "accused of", "charged with" or "convicted of" exactly as the articles support. Never present an accusation as proven. Say who is accused when it is not the vendor itself.
+Put every other article id into left_out: articles about other companies, articles that only mention the vendor, and ordinary business news such as contracts, prices or appointments. Every article id must appear exactly once.`;
 
 export async function sortNews(
   vendor: { name: string; country: string; registrationNumber: string | null; address?: string | null },
@@ -90,18 +91,20 @@ export async function sortNews(
       articles: articles.map(({ url: _, sourceCategory: __, ...a }) => a),
     };
     const result = await twice<Sorted>(async (problem) => {
-      const { output, costUsd } = await complete({ model: SORT_MODEL, system: SORT_PROMPT, input: problem ? { ...input, problem_with_last_answer: problem } : input, schema: SortSchema, maxTokens: 12_000 });
+      const { output, costUsd } = await complete({ system: SORT_PROMPT, input: problem ? { ...input, problem_with_last_answer: problem } : input, schema: SortSchema, maxTokens: 12_000 });
       return { value: output, costUsd };
     }, (sorted) => {
-      const ids = [...sorted.events.flatMap((e) => e.article_ids), ...sorted.not_about_vendor];
+      const ids = [...sorted.events.flatMap((e) => e.article_ids), ...sorted.left_out];
       const complete = ids.length === articles.length && new Set(ids).size === ids.length && ids.every((id) => byId.has(id));
-      return complete && sorted.events.every((e) => e.article_ids.length) ? null : "Every article id must appear exactly once.";
+      if (!complete || !sorted.events.every((e) => e.article_ids.length)) return "Every article id must appear exactly once.";
+      return sorted.events.some((e) => /\.\.|…/.test(e.line)) ? "Every line must be one finished sentence." : null;
     });
     costUsd = result.costUsd;
     if (result.value) {
       return {
-        costUsd, unsorted: 0, model: SORT_MODEL,
-        events: result.value.events.map((e) => {
+        costUsd, unsorted: 0, model: MODEL,
+        // Being robbed or cheated is not a risk the vendor causes, so only its own conduct counts.
+        events: result.value.events.filter((e) => e.vendor_role === "responsible").map((e) => {
           const event = toEvent(e.article_ids.map((id) => byId.get(id)!), e.category, e.stage, e.line.replaceAll("—", "-"));
           // Carry the known links over, so the same event is still recognised next month.
           const old = e.known_event ? knownIds.get(e.known_event) : undefined;
@@ -144,7 +147,7 @@ const SUMMARY_PROMPT = `You write the short summary on page 1 of a vendor risk r
 ${DATA_RULE}
 Write 3 to 6 short sentences in plain English. Start with what matters most for the risk.
 Each sentence must list in refs the id of every finding or check it is based on. State nothing that is not in the findings or checks, and add nothing from your own knowledge.
-Do not put ids in the text. Do not state or change a risk level, and do not say if the vendor should be approved.
+Do not put ids in the text. Write dates like 14 Jun 2013. Do not state or change a risk level, and do not say if the vendor should be approved.
 A sanctions match with state "possible" is not confirmed: say it needs review. Do not mention a match with state "dismissed".
 For news, say "accused of", "charged with" or "convicted of" exactly as the stage field says. Never present an accusation as proven.
 If a check failed, is not available or has a partial note, say so. Never describe that as good news.`;
@@ -162,7 +165,7 @@ export function validateSummary(sentences: Sentence[], findings: Finding[], chec
     const unknown = refs.find((r) => !valid.has(r));
     if (unknown) return `The id ${unknown} does not exist.`;
     const news = refs.map((r) => byRef.get(r)).filter((f) => f?.kind === "news").map((f) => f.data.stage);
-    const convicted = /\b(convicted|guilty|found liable)\b/i.test(text);
+    const convicted = /\b(convicted|guilty|found liable)\b/i.test(text.replace(/\bnot guilty\b/gi, ""));
     const charged = /\bcharged with\b/i.test(text);
     if (convicted && !news.includes("convicted")) return `No source states a conviction: "${text}"`;
     if (charged && !news.some((s) => s === "charged" || s === "convicted")) return `No source states a charge: "${text}"`;
@@ -178,15 +181,15 @@ export async function writeSummary(
   if (complete) {
     const input = {
       vendor: vendorName, risk_rule_that_applied: risk.rule,
-      checks: checks.map((c, i) => ({ id: `C${i + 1}`, check: CHECK_LABELS[c.name], status: c.status, older_result_shown_from: c.staleFrom ?? undefined })),
+      checks: checks.map((c, i) => ({ id: `C${i + 1}`, check: CHECK_LABELS[c.name], status: c.status, partial: c.partial ?? undefined, older_result_shown_from: c.staleFrom ?? undefined })),
       findings: findings.map((f) => ({ id: f.ref, kind: f.kind, ...(f.kind === "sanction" && { state: matchState(f, decisions) }), ...(f.kind === "news" ? { ...f.data, urls: undefined, headlines: undefined } : f.data) })),
     };
     const result = await twice(async (problem) => {
-      const { output, costUsd } = await complete({ model: WRITE_MODEL, system: SUMMARY_PROMPT, input: problem ? { ...input, problem_with_last_answer: problem } : input, schema: SummarySchema, maxTokens: 6_000 });
+      const { output, costUsd } = await complete({ system: SUMMARY_PROMPT, input: problem ? { ...input, problem_with_last_answer: problem } : input, schema: SummarySchema, maxTokens: 6_000 });
       return { value: output.sentences.map((s) => ({ ...s, text: s.text.replaceAll("—", "-") })), costUsd };
     }, (sentences) => validateSummary(sentences, findings, checks));
     costUsd = result.costUsd;
-    if (result.value) return { sentences: result.value, costUsd, model: WRITE_MODEL, promptVersion: PROMPT_VERSION };
+    if (result.value) return { sentences: result.value, costUsd, model: MODEL, promptVersion: PROMPT_VERSION };
   }
   return { sentences: templateSummary(findings, checks, decisions), costUsd, model: TEMPLATE_MODEL, promptVersion: PROMPT_VERSION };
 }
@@ -219,6 +222,8 @@ export function templateSummary(findings: Finding[], checks: Check[], decisions:
   const newsCheck = checks.find((c) => c.name === "news");
   if (news.length) out.push({ text: `${count(news.length, "negative news event")} ${news.length === 1 ? "was" : "were"} reported, ${news.length === 1 ? "about" : "including"} ${list([...new Set(news.map((f) => f.data.category))])}. News reports can contain allegations that are not proven.`, refs: news.map((f) => f.ref) });
   else if (done("news")) out.push({ text: newsCheck?.unjudged ? `The news check is not finished: ${count(newsCheck.unjudged, "article")} could not be judged.` : newsCheck?.partial ? "The news check found no negative news in the articles it received, but the source has more." : "The news check found no negative news about this company in the last 24 months.", refs: [ref("news")] });
+
+  if (news.length && newsCheck?.partial) out.push({ text: `The news check does not cover everything. ${newsCheck.partial}`, refs: [ref("news")] });
 
   for (const [status, words] of [["failed", "These checks did not finish"], ["not_available", "The source does not provide"]] as const) {
     const these = checks.filter((c) => c.status === status);
