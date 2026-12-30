@@ -5,9 +5,9 @@ import type { FormState } from "./actions";
 type Field = { name: string; label: string; type: string; autoComplete: string; hint?: string };
 export function AuthForm({ action, fields, submit }: { action: (state: FormState, form: FormData) => Promise<FormState>; fields: Field[]; submit: string }) {
   const [state, run, busy] = useActionState(action, {});
-  if (state.done) return <p role="status" className="border-l-4 border-brand pl-4 text-lg">{state.done}</p>;
+  if (state.done) return <p role="status" className="rounded-lg bg-ground px-4 py-3">{state.done}</p>;
   return (
-    <form action={run} className="space-y-4" noValidate>
+    <form action={run} className="space-y-5" noValidate>
       {fields.map((f) => (
         <div key={f.name}>
           <label htmlFor={f.name} className="label">{f.label}</label>
@@ -16,7 +16,7 @@ export function AuthForm({ action, fields, submit }: { action: (state: FormState
           {f.hint && <p id={`${f.name}-hint`} className="hint mt-1">{f.hint}</p>}
         </div>
       ))}
-      {state.error && <p role="alert" className="font-semibold text-critical">{state.error}</p>}
+      {state.error && <p role="alert" className="font-medium text-critical">{state.error}</p>}
       <button className="btn btn-primary w-full" disabled={busy}>{busy ? "One moment" : submit}</button>
     </form>
   );

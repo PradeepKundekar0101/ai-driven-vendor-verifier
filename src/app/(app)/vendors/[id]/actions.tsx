@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { call } from "@/components/call";
+import { StatusMark } from "@/components/ui";
 import { STATUS_TEXT } from "@/lib/report-html";
 import { CHECK_LABELS, CHECKS, type CheckName, type CheckStatus } from "@/lib/types";
 
@@ -13,15 +14,15 @@ function useAction() {
     setBusy(true); setError("");
     try { await work(); router.refresh(); return true; } catch (e) { setError((e as Error).message); return false; } finally { setBusy(false); }
   };
-  return { busy, error, run, router, message: error && <p role="alert" className="mt-2 font-semibold text-critical">{error}</p> };
+  return { busy, error, run, router, message: error && <p role="alert" className="mt-2 font-medium text-critical">{error}</p> };
 }
 
 export function VendorActions({ id, paused, checking }: { id: string; paused: boolean; checking: boolean }) {
   const { busy, run, message } = useAction();
   return (
     <div>
-      <div className="flex gap-2">
-        <button className="btn btn-primary" disabled={busy || checking} onClick={() => run(() => call(`/api/vendors/${id}/refresh`, "POST"))}>{checking ? "Checking" : "Refresh now"}</button>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn" disabled={busy || checking} onClick={() => run(() => call(`/api/vendors/${id}/refresh`, "POST"))}>{checking ? "Checking" : "Refresh now"}</button>
         <button className="btn" disabled={busy} onClick={() => run(() => call(`/api/vendors/${id}`, "PATCH", { paused: !paused }))}>{paused ? "Resume monthly checks" : "Pause monthly checks"}</button>
       </div>{message}
     </div>
@@ -50,12 +51,12 @@ export function Progress({ screeningId, first }: { screeningId: string; first: b
   }, [screeningId, router]);
   const done = CHECKS.every((c) => checks[c] && !["waiting", "running"].includes(checks[c]!));
   return (
-    <section aria-live="polite" className="mb-10 bg-wash p-5">
+    <section aria-live="polite" className="sheet mb-6 p-6 sm:p-8">
       <h2>{done ? "Writing the report" : first ? "Checking this company" : "Checking for changes"}</h2>
-      <p className="hint mb-3">{lost ? "Connection lost. Trying again." : "You can leave this page. The check goes on."}</p>
-      <ul className="grid gap-x-8 sm:grid-cols-2">{CHECKS.map((c) => {
+      <p className="hint mb-5 mt-1">{lost ? "Connection lost. Trying again." : "You can leave this page. The check goes on."}</p>
+      <ul className="grid gap-x-6 gap-y-4 sm:grid-cols-5">{CHECKS.map((c) => {
         const status = checks[c] ?? "waiting";
-        return <li key={c} className="flex justify-between border-t border-line py-2"><span>{CHECK_LABELS[c]}</span><span className={status === "failed" ? "font-semibold text-critical" : status === "waiting" ? "text-muted" : "font-semibold"}>{STATUS_TEXT[status]}</span></li>;
+        return <li key={c} className="flex items-start gap-2.5"><StatusMark status={status} /><span className="text-sm leading-5"><span className={`block font-medium ${status === "waiting" ? "text-muted" : ""}`}>{CHECK_LABELS[c]}</span><span className="text-muted">{STATUS_TEXT[status]}</span></span></li>;
       })}</ul>
     </section>
   );
@@ -71,9 +72,9 @@ export function AutoReload() {
 export function MatchReview({ id, subject, current }: { id: string; subject: string; current: "confirmed" | "dismissed" | null }) {
   const { busy, run, message } = useAction();
   const [open, setOpen] = useState(current === null);
-  if (!open) return <button className="link mt-2" onClick={() => setOpen(true)}>Change this decision</button>;
+  if (!open) return <button className="link mt-3 text-sm font-medium" onClick={() => setOpen(true)}>Change this decision</button>;
   return (
-    <form className="mt-3 max-w-xl" onSubmit={async (e) => {
+    <form className="mt-7 max-w-xl" onSubmit={async (e) => {
       e.preventDefault();
       const form = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter);
       if (await run(() => call(`/api/matches/${id}/decision`, "POST", { decision: form.get("decision"), note: form.get("note") }))) setOpen(false);
@@ -97,7 +98,7 @@ export function Notes({ id, notes }: { id: string; notes: string }) {
       setSaved(await run(() => call(`/api/vendors/${id}`, "PATCH", { notes: new FormData(e.currentTarget as HTMLFormElement).get("notes") })));
     }}>
       <textarea name="notes" aria-label="Notes" defaultValue={notes} maxLength={5000} rows={3} className="input" />
-      <button className="btn mt-2" disabled={busy}>Save notes</button> <span role="status" className="ml-2">{saved && "Notes saved."}</span>{message}
+      <button className="btn mt-2" disabled={busy}>Save notes</button> <span role="status" className="ml-2 text-sm text-muted">{saved && "Notes saved."}</span>{message}
     </form>
   );
 }
@@ -106,11 +107,12 @@ export function DeleteVendor({ id, name }: { id: string; name: string }) {
   const { busy, run, router, message } = useAction();
   const dialog = useRef<HTMLDialogElement>(null);
   return (
-    <section className="mt-12 border-t border-line pt-6">
+    <section className="mt-6 flex flex-wrap items-center justify-between gap-4 pl-6 sm:pl-8">
+      <p className="hint">Deleting removes every report, PDF and decision for this vendor.</p>
       <button className="btn btn-danger" onClick={() => dialog.current?.showModal()}>Delete vendor</button>
-      <dialog ref={dialog} aria-labelledby="delete-title" className="m-auto w-[min(28rem,calc(100%-2rem))] rounded-md border border-field p-6 text-ink backdrop:bg-ink/40">
+      <dialog ref={dialog} aria-labelledby="delete-title" className="m-auto w-[min(28rem,calc(100%-2rem))] rounded-2xl border border-line p-6 sm:p-7 text-ink backdrop:bg-ink/40">
         <h2 id="delete-title">Delete {name}?</h2>
-        <p className="my-3">All reports, PDFs, decisions and alerts for this vendor are deleted for everyone. This cannot be undone.</p>
+        <p className="mb-6 mt-2 text-muted">All reports, PDFs, decisions and alerts for this vendor are deleted for everyone. This cannot be undone.</p>
         <div className="flex gap-2">
           <button className="btn btn-danger" disabled={busy} onClick={() => run(async () => { await call(`/api/vendors/${id}`, "DELETE"); router.push("/vendors"); })}>Delete vendor</button>
           <button className="btn" onClick={() => dialog.current?.close()}>Keep vendor</button>

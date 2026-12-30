@@ -22,10 +22,10 @@ export default async function SampleRecord({ params, searchParams }: { params: P
   ];
   return (
     <main className="mx-auto max-w-2xl px-5 py-12">
-      <p className="mb-6 border border-dashed border-brand p-4 font-semibold text-brand">Sample data. This company does not exist, and nothing on this page is real.</p>
+      <p className="mb-8 rounded-lg border border-dashed border-field bg-white px-4 py-3 font-medium">Sample data. This company does not exist, and nothing on this page is real.</p>
       <h1><Name>{sample.name}</Name></h1>
-      <p className="mb-8 text-lg text-muted">{countryName(sample.country)}, {sample.registrationNumber}</p>
-      {records.map(([id, title, text]) => <section key={id} id={id} className="border-t border-line py-4 target:bg-wash target:px-4"><h2 className="mb-1">{title}</h2><p><Name>{text}</Name></p></section>)}
+      <p className="mb-8 mt-1 text-muted">{countryName(sample.country)}, {sample.registrationNumber}</p>
+      <div className="sheet divide-y divide-line overflow-hidden">{records.map(([id, title, text]) => <section key={id} id={id} className="scroll-mt-6 px-6 py-5 target:bg-medium-tint"><h2 className="mb-1">{title}</h2><p><Name>{text}</Name></p></section>)}</div>
     </main>
   );
 }

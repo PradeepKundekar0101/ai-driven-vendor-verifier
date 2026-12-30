@@ -72,12 +72,12 @@ export function reportHtml(r: Report): string {
   const changeText = (c: Change) => [`<b>${esc(c.title)}</b>`, c.before ? name(c.before) : "None", c.after ? name(c.after) : "None"];
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(vendor.name)}: vendor risk report</title><style>${CSS}</style></head><body>
-<header><div class="mark"><i></i>Vendor Screening</div><div class="org">Prepared for ${esc(r.organization)}</div></header>
+<header><div class="mark"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#17212b"/><path d="m9 16.5 5 5 9.5-11" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Vendor Screening</div><div class="org">Prepared for ${esc(r.organization)}</div></header>
 ${vendor.isSample ? `<p class="sample">Sample data. This company is invented and every finding is made up for a demonstration.</p>` : ""}
 <h1>${name(vendor.name)}</h1>
 <p class="sub">${esc(countryName(vendor.country))}, registration number ${esc(vendor.registrationNumber ?? "not available")}</p>
-<div class="scale" role="img" aria-label="Risk level: ${esc(r.risk.label)}">${RISK_STEPS.map(([level, label]) => `<span class="${level}${level === r.risk.level ? " on" : ""}">${level === r.risk.level ? esc(r.risk.label) : label}</span>`).join("")}</div>
-<p class="rule">${esc(r.risk.rule)}</p>
+<section class="verdict ${r.risk.level}"><div><span>Risk level</span><strong>${esc(r.risk.label)}</strong><p>${esc(r.risk.rule)}</p></div>
+<div class="scale" role="img" aria-label="Risk scale: ${RISK_STEPS.map(([, label]) => label).join(", ")}">${RISK_STEPS.map(([level]) => `<i${level === r.risk.level ? ' class="on"' : ""}></i>`).join("")}<span>${RISK_STEPS[0][1]}</span><span>${RISK_STEPS.at(-1)![1]}</span></div></section>
 <h2>Summary</h2>
 <ul class="summary">${r.summary.map((s: Sentence) => `<li>${esc(s.text)}&nbsp;${cite(s.refs)}</li>`).join("")}</ul>
 <h2>Checks</h2>
@@ -105,36 +105,33 @@ ${checks.filter((c) => c.error).map((c) => `<li>${CHECK_LABELS[c.name]}: ${esc(c
 
 const CSS = `
 * { box-sizing: border-box; }
-body { margin: 0; color: #1c1b3a; font: 9.5pt/1.45 "Helvetica Neue", Arial, "Noto Sans", "Noto Sans Arabic", "Noto Sans Devanagari", "Noto Sans CJK SC", "PingFang SC", sans-serif; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-a { color: #3431a8; text-underline-offset: 2px; }
-header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 9pt; border-bottom: 1.5pt solid #1c1b3a; }
-.mark { font-weight: 700; font-size: 11pt; display: flex; align-items: center; gap: 6pt; }
-.mark i { width: 11pt; height: 11pt; border: 3pt solid #3431a8; border-right-color: #b9b8e6; border-radius: 50%; }
-.org { color: #55547a; }
-.sample { margin: 10pt 0 0; padding: 6pt 9pt; border: 1pt dashed #3431a8; color: #3431a8; font-weight: 600; }
-h1 { font-size: 23pt; line-height: 1.15; letter-spacing: -0.4pt; margin: 20pt 0 4pt; }
-.sub { margin: 0 0 16pt; color: #55547a; font-size: 10.5pt; }
-h2 { font-size: 13pt; margin: 20pt 0 6pt; break-after: avoid; }
+body { margin: 0; color: #17212b; font: 9.5pt/1.45 "Helvetica Neue", Arial, "Noto Sans", "Noto Sans Arabic", "Noto Sans Devanagari", "Noto Sans CJK SC", "PingFang SC", sans-serif; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+a { color: inherit; text-decoration-color: #aeb7bf; text-underline-offset: 2px; }
+header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 10pt; border-bottom: .6pt solid #e2e7eb; }
+.mark { font-weight: 600; font-size: 10.5pt; display: flex; align-items: center; gap: 6pt; }
+.mark svg { width: 15pt; height: 15pt; }
+.org { color: #5b6875; }
+.sample { margin: 10pt 0 0; padding: 6pt 9pt; border: .8pt dashed #87929c; border-radius: 5pt; font-weight: 500; }
+h1 { font-size: 21pt; font-weight: 600; line-height: 1.15; letter-spacing: -0.5pt; margin: 20pt 0 4pt; }
+.sub { margin: 0 0 16pt; color: #5b6875; font-size: 10.5pt; }
+h2 { font-size: 12pt; font-weight: 600; margin: 20pt 0 6pt; break-after: avoid; }
 h2.page { break-before: page; margin-top: 0; }
 h3 { font-size: 10pt; margin: 10pt 0 4pt; break-after: avoid; }
 p { margin: 0 0 6pt; }
-.scale { display: flex; gap: 2pt; }
-.scale span { flex: 1; padding: 5pt 7pt; border-top: 3pt solid #d9d9e6; color: #6b6a8a; font-size: 8.5pt; }
-.scale .on { flex: 1.9; color: #fff; font-weight: 700; font-size: 13pt; padding: 7pt 9pt; }
-.scale .low { border-color: #1d7044; } .scale .low.on { background: #1d7044; }
-.scale .incomplete { border-color: #5b5f73; } .scale .incomplete.on { background: #5b5f73; }
-.scale .medium { border-color: #8a5d00; } .scale .medium.on { background: #8a5d00; }
-.scale .high { border-color: #b8430a; } .scale .high.on { background: #b8430a; }
-.scale .critical { border-color: #a10f35; } .scale .critical.on { background: #a10f35; }
-.rule { margin-top: 8pt; font-size: 11pt; font-weight: 600; }
+.verdict { display: flex; justify-content: space-between; align-items: flex-end; gap: 24pt; padding: 14pt 16pt; border-radius: 9pt; break-inside: avoid; }
+.verdict span { font-size: 9pt; font-weight: 500; } .verdict strong { display: block; font-size: 27pt; font-weight: 600; line-height: 1.1; letter-spacing: -1pt; }
+.verdict p { margin: 7pt 0 0; color: #17212b; font-size: 10.5pt; }
+.scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3pt; flex: 0 0 130pt; } .verdict .scale span { grid-column: span 2; color: #34414e; font-size: 7.5pt; font-weight: 400; } .verdict .scale span:last-child { grid-column: 4 / 6; text-align: right; } .scale i { height: 5pt; border-radius: 3pt; background: #17212b1f; } .scale .on { background: currentColor; }
+.verdict.low { background: #e5f2eb; color: #1b7148; } .verdict.incomplete { background: #e9edf0; color: #56626e; } .verdict.medium { background: #fbf0d8; color: #855500; }
+.verdict.high { background: #fdeae0; color: #b53c08; } .verdict.critical { background: #fce6eb; color: #a50f36; }
 ul { margin: 0; padding-left: 12pt; } li { margin-bottom: 4pt; }
 .summary { font-size: 10.5pt; }
-.ref, .refid { font-size: 7.5pt; color: #55547a; text-decoration: none; border: .6pt solid #c9c9dc; border-radius: 2pt; padding: 0 2.5pt; white-space: nowrap; }
+.ref, .refid { font-size: 7.5pt; color: #5b6875; text-decoration: none; background: #f0f3f5; border-radius: 2.5pt; padding: .5pt 3pt; white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-th { text-align: left; font-weight: 600; color: #55547a; font-size: 8.5pt; }
-th, td { padding: 4.5pt 8pt 4.5pt 0; border-bottom: .6pt solid #d9d9e6; vertical-align: top; overflow-wrap: anywhere; }
+th { text-align: left; font-weight: 500; color: #5b6875; font-size: 8.5pt; }
+th, td { padding: 4.5pt 8pt 4.5pt 0; border-bottom: .6pt solid #e2e7eb; vertical-align: top; overflow-wrap: anywhere; }
 tr { break-inside: avoid; } thead { display: table-header-group; }
 .match { break-inside: avoid; }
-.st.failed, .warn { color: #a10f35; font-weight: 600; }
-.limits { color: #3c3b5e; }
+.st.failed, .warn { color: #a50f36; font-weight: 600; }
+.limits { color: #34414e; }
 `;

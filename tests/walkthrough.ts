@@ -75,7 +75,7 @@ const flows: Record<string, () => Promise<void>> = {
     await p.getByLabel(/Say how you know/).fill("Different birth date and nationality in the passport copy.");
     await p.getByRole("button", { name: "Not a match" }).click();
     await p.getByRole("link", { name: `Version ${before + 1} as A4 PDF` }).waitFor(REPORT);
-    ok("dismissed match lowers the risk", (await p.locator("[aria-current]").textContent()) === "Low", await p.locator("[aria-current]").textContent());
+    ok("dismissed match lowers the risk", (await p.locator("main [aria-current]").textContent()) === "Low", await p.locator("main [aria-current]").textContent());
     const pdf = await p.request.get(`${base}${await p.getByRole("link", { name: `Version ${before + 1} as A4 PDF` }).getAttribute("href")}`);
     ok("PDF opens through a signed link", (await pdf.body()).subarray(0, 4).toString() === "%PDF", pdf.status());
     await p.screenshot({ path: `${out}/review-after.png`, fullPage: true });
