@@ -4,7 +4,17 @@ import { decisionFor, matchState } from "./matching";
 import { CHECK_LABELS, ofKind, type Change, type Check, type Finding, type Risk, type Sentence, type Snapshot } from "./types";
 
 export const STATUS_TEXT: Record<Check["status"], string> = { waiting: "Waiting", running: "Running", done: "Done", not_available: "Not available", failed: "Failed" };
+export const statusText = (check: Check) => (check.partial ? "Partly done" : STATUS_TEXT[check.status]);
 export const RISK_STEPS = [["low", "Low"], ["incomplete", "Incomplete"], ["medium", "Medium"], ["high", "High"], ["critical", "Critical"]] as const;
+export const partialNewsText = (check: Check) =>
+  check.unjudged ? "Do not read this as a clean result." : "No negative news was found in the articles that were sent.";
+/** Names only the people who were really checked. */
+export function noMatchText(checks: Check[]): string {
+  const has = (name: Check["name"]) => checks.some((c) => c.name === name && c.status === "done");
+  const missing = [!has("directors") && "directors", !has("ownership") && "owners"].filter(Boolean);
+  const checked = ["the company", has("directors") && "its listed directors", has("ownership") && "its listed owners"].filter((x): x is string => !!x);
+  return `No match was found for ${new Intl.ListFormat("en").format(checked)}.${missing.length ? ` The ${missing.join(" and ")} were not checked, because the registry source did not give them.` : ""}`;
+}
 export const MATCH_TEXT = { confirmed: "Confirmed", possible: "Possible, needs review", dismissed: "Not a match" } as const;
 
 const esc = (text: unknown) => String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -26,6 +36,7 @@ export function reportHtml(r: Report): string {
   const state = (c: Check, nothing: string, has: boolean) => {
     if (c.status === "failed") return `<p class="warn">This check did not finish: ${esc(c.error)}.${c.staleFrom ? ` The result below is from ${formatDate(c.staleFrom)}.` : ""}</p>`;
     if (c.status === "not_available") return `<p>Not available from this source.</p>`;
+    if (c.partial) return `<p class="warn">${esc(c.partial)}</p>${has ? "" : `<p>${partialNewsText(c)}</p>`}`;
     return has ? "" : `<p>${nothing}</p>`;
   };
 
@@ -68,7 +79,7 @@ ${vendor.isSample ? `<p class="sample">Sample data. This company is invented and
 <h2>Summary</h2>
 <ul class="summary">${r.summary.map((s: Sentence) => `<li>${esc(s.text)}&nbsp;${cite(s.refs)}</li>`).join("")}</ul>
 <h2>Checks</h2>
-${table(["Check", "Status", "Source", "Fetched"], checks.map((c, i) => [`<span id="C${i + 1}" class="refid">C${i + 1}</span> ${CHECK_LABELS[c.name]}`, `<span class="st ${c.status}">${STATUS_TEXT[c.status]}</span>${c.staleFrom ? `<br>Showing ${formatDate(c.staleFrom)}` : ""}`, c.source ? link(c.sourceUrl, c.source) : esc(c.error ?? "None"), formatDateTime(c.fetchedAt)]), [30, 20, 26, 24])}
+${table(["Check", "Status", "Source", "Fetched"], checks.map((c, i) => [`<span id="C${i + 1}" class="refid">C${i + 1}</span> ${CHECK_LABELS[c.name]}`, `<span class="st ${c.status}">${statusText(c)}</span>${c.staleFrom ? `<br>Showing ${formatDate(c.staleFrom)}` : ""}`, c.source ? link(c.sourceUrl, c.source) : esc(c.error ?? "None"), formatDateTime(c.fetchedAt)]), [30, 20, 26, 24])}
 
 <h2 class="page">Company details</h2>${state(check("registry"), "", true)}${details}
 <h2>Directors</h2>${state(check("directors"), "The registry lists no current director.", directors.length > 0)}
@@ -76,7 +87,7 @@ ${directors.length ? table(["Name", "Role", "Appointed", "Source"], directors.ma
 <h2>Ownership</h2>${state(check("ownership"), "The registry lists no owner.", owners.length > 0)}
 ${owners.length ? table(["Owner", "Share", "Source"], owners.map((f) => [name(f.data.name), esc(f.data.percentText ?? "Not stated"), src(f)]), [48, 27, 25]) : ""}
 ${relatives.length ? `<h3>Group companies</h3>${table(["Company", "Relation", "LEI", "Source"], relatives.map((f) => [name(f.data.name), esc(capitalize(f.data.relation)), esc(f.data.lei), src(f)]), [36, 18, 28, 18])}` : ""}
-<h2>Sanctions</h2>${state(check("sanctions"), "No match was found for the company, or for the directors and owners listed above.", sanctions.length > 0)}${matchBlock}
+<h2>Sanctions</h2>${state(check("sanctions"), noMatchText(checks), sanctions.length > 0)}${matchBlock}
 <h2>Negative news</h2>${state(check("news"), "No negative news about this company was found in the last 24 months.", news.length > 0)}
 ${news.length ? table(["Date", "Event", "Category", "Source"], news.map((f) => [formatDate(f.data.date), `${esc(f.data.line)}${f.data.urls.length > 1 ? `<br>${f.data.urls.slice(1).filter(safeUrl).map((u, i) => link(u, `Article ${i + 2}`)).join(", ")}` : ""}`, `${esc(capitalize(f.data.category))}, ${f.data.stage}`, src(f)]), [14, 44, 19, 23]) : ""}
 ${r.version > 1 ? `<h2>Changes since the last report</h2>${changes === null ? "<p>This version records a match decision. No check was run again.</p>" : changes.length ? table(["Change", "Before", "After"], changes.map(changeText), [32, 34, 34]) : "<p>Nothing changed.</p>"}` : ""}

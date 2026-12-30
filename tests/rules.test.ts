@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { diffFindings } from "@/lib/diff";
 import { classifyMatch, matchState } from "@/lib/matching";
+import { noMatchText, statusText } from "@/lib/report-html";
 import { assessRisk } from "@/lib/risk";
 import { CHECKS, type Check, type Decision, type Finding, type SanctionsMatch } from "@/lib/types";
 
@@ -23,6 +24,20 @@ const news = (over = {}): Finding => ({
 const decide = (decision: Decision["decision"], sourceHash = "h1", createdAt = "2026-12-01"): Decision =>
   ({ matchKey: "sanction:acme:Q1", sourceHash, decision, note: "n", userEmail: "a@b.c", createdAt });
 const level = (f: Finding[], c = checks(), d: Decision[] = []) => assessRisk(f, c, d, now).level;
+
+describe("a check that did not cover everything", () => {
+  it("says which people were screened for sanctions", () => {
+    expect(noMatchText(checks())).toBe("No match was found for the company, its listed directors, and its listed owners.");
+    expect(noMatchText(checks({ directors: "not_available", ownership: "failed" }))).toBe("No match was found for the company. The directors and owners were not checked, because the registry source did not give them.");
+  });
+  it("is never plain low, and names what is missing", () => {
+    const partial = checks().map((c) => (c.name === "news" ? { ...c, partial: "Sent 10 of 1,255." } : c));
+    expect(assessRisk([company()], partial, [], now)).toMatchObject({ level: "low", label: "Low, limited data", rule: expect.stringContaining("part of the negative news") });
+    expect(partial.map(statusText)).toContain("Partly done");
+    const unjudged = partial.map((c) => (c.name === "news" ? { ...c, unjudged: 7 } : c));
+    expect(level([company()], unjudged)).toBe("incomplete");
+  });
+});
 
 describe("matching", () => {
   const listed = { score: 0.99, countries: ["gb"], registrationNumbers: ["00012345"], leis: [] };

@@ -61,7 +61,7 @@ export async function runScreening(screeningId: string, { sources, complete }: O
   const drafts: Draft[] = [];
   const save = async (name: CheckName, status: Check["status"], extra: Partial<Check> & { raw?: unknown; costUsd?: number } = {}) => {
     const finished = status !== "running";
-    const check: Check = { name, status, source: extra.source ?? null, sourceUrl: extra.sourceUrl ?? null, error: extra.error ?? null, fetchedAt: finished ? new Date().toISOString() : null };
+    const check: Check = { name, status, source: extra.source ?? null, sourceUrl: extra.sourceUrl ?? null, error: extra.error ?? null, partial: extra.partial ?? null, unjudged: extra.unjudged ?? 0, fetchedAt: finished ? new Date().toISOString() : null };
     if (status === "failed") {
       const old = previous?.snapshot.checks.find((c) => c.name === name);
       // Keep the last good result, with its own date.
@@ -148,7 +148,7 @@ export async function runScreening(screeningId: string, { sources, complete }: O
       keys.add(key);
       found({ check: "news", kind: "news", key, title: event.line, source: event.publisher, sourceUrl: event.urls[0], data: event });
     }
-    await save("news", "done", { source: result.source, sourceUrl: result.sourceUrl, raw: result.raw, costUsd: result.costUsd });
+    await save("news", "done", { partial: result.partial, unjudged: result.unjudged, source: result.source, sourceUrl: result.sourceUrl, raw: result.raw, costUsd: result.costUsd });
   });
 
   // A failed job must not leave the other half still writing to the same rows.
@@ -204,7 +204,7 @@ async function buildReport(vendor: VendorRow, screeningId: string, complete: Com
     const version = (previous?.version ?? 0) + 1;
     const html = reportHtml({ id, version, createdAt: now.toISOString(), organization: org, risk, summary: summary.sentences, snapshot });
     const path = `${vendor.org_id}/${vendor.id}/${id}`;
-    for (const [size, pdf] of Object.entries(await renderPdfs(html, `${vendor.name}. Report ${id}, version ${version}, created ${formatDateTime(now.toISOString())}`))) {
+    for (const [size, pdf] of Object.entries(await renderPdfs(html, `${vendor.name.replace(/\.$/, "")}. Report ${id}, version ${version}, created ${formatDateTime(now.toISOString())}`))) {
       const { error } = await reportFiles().upload(`${path}-${size}.pdf`, pdf, { contentType: "application/pdf" });
       if (error) throw new Error(`Saving the PDF failed: ${error.message}`);
     }

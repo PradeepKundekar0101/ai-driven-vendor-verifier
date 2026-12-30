@@ -79,8 +79,8 @@ Put every other article id into not_about_vendor. Every article id must appear e
 export async function sortNews(
   vendor: { name: string; country: string; registrationNumber: string | null; address?: string | null },
   articles: Article[], known: Extract<Finding, { kind: "news" }>[], complete: Complete | null = defaultComplete(),
-): Promise<{ events: NewsEvent[]; costUsd: number; model: string }> {
-  if (!articles.length) return { events: [], costUsd: 0, model: TEMPLATE_MODEL };
+): Promise<{ events: NewsEvent[]; unsorted: number; costUsd: number; model: string }> {
+  if (!articles.length) return { events: [], unsorted: 0, costUsd: 0, model: TEMPLATE_MODEL };
   const byId = new Map(articles.map((a) => [a.id, a]));
   const knownIds = new Map(known.map((f, i) => [`K${i + 1}`, f.data]));
   let costUsd = 0;
@@ -100,7 +100,7 @@ export async function sortNews(
     costUsd = result.costUsd;
     if (result.value) {
       return {
-        costUsd, model: SORT_MODEL,
+        costUsd, unsorted: 0, model: SORT_MODEL,
         events: result.value.events.map((e) => {
           const event = toEvent(e.article_ids.map((id) => byId.get(id)!), e.category, e.stage, e.line.replaceAll("—", "-"));
           // Carry the known links over, so the same event is still recognised next month.
@@ -110,7 +110,8 @@ export async function sortNews(
       };
     }
   }
-  return { events: sortWithoutAi(vendor.name, articles), costUsd, model: TEMPLATE_MODEL };
+  const named = articles.filter((a) => namesVendor(vendor.name, a.headline));
+  return { events: sortWithoutAi(named), unsorted: articles.length - named.length, costUsd, model: TEMPLATE_MODEL };
 }
 
 function toEvent(articles: Article[], category: NewsCategory, stage: NewsEvent["stage"], line: string): NewsEvent {
@@ -124,11 +125,13 @@ const SOURCE_CATEGORY: Record<string, NewsCategory> = {
 const LEGAL_FORM = /\b(ltd|limited|plc|llp|llc|inc|corp|corporation|co|company|gmbh|ag|se|kg|pte|pvt|private|fzco|fze)\b\.?/gi;
 export const coreName = (name: string) => name.replace(LEGAL_FORM, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
 
-/** Keeps articles that use the vendor's name, one event per headline, in the provider's own category. */
-function sortWithoutAi(vendorName: string, articles: Article[]): NewsEvent[] {
-  const core = coreName(vendorName);
+/** A name deep in the text often belongs to a story about someone else, so only the headline counts. */
+const namesVendor = (vendorName: string, headline: string) => ` ${coreName(headline)} `.includes(` ${coreName(vendorName)} `);
+
+/** One event per headline, in the provider's own category. */
+function sortWithoutAi(articles: Article[]): NewsEvent[] {
   const groups = Map.groupBy(
-    articles.filter((a) => ` ${coreName(`${a.headline} ${a.text}`)} `.includes(` ${core} `)),
+    articles,
     (a) => a.headline.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(),
   );
   return [...groups.values()].map((g) => toEvent(g, SOURCE_CATEGORY[g[0].sourceCategory] ?? "other", "reported", `News headline: "${g[0].headline}"`));
@@ -144,7 +147,7 @@ Each sentence must list in refs the id of every finding or check it is based on.
 Do not put ids in the text. Do not state or change a risk level, and do not say if the vendor should be approved.
 A sanctions match with state "possible" is not confirmed: say it needs review. Do not mention a match with state "dismissed".
 For news, say "accused of", "charged with" or "convicted of" exactly as the stage field says. Never present an accusation as proven.
-If a check failed or is not available, say so. Never describe that as good news.`;
+If a check failed, is not available or has a partial note, say so. Never describe that as good news.`;
 
 export const checkRef = (checks: Check[], name: Check["name"]) => `C${checks.findIndex((c) => c.name === name) + 1}`;
 
@@ -213,8 +216,9 @@ export function templateSummary(findings: Finding[], checks: Check[], decisions:
   if (missing) out.push({ text: "No registry record was found for this company.", refs: [missing.ref] });
 
   const news = ofKind(findings, "news");
+  const newsCheck = checks.find((c) => c.name === "news");
   if (news.length) out.push({ text: `${count(news.length, "negative news event")} ${news.length === 1 ? "was" : "were"} reported, ${news.length === 1 ? "about" : "including"} ${list([...new Set(news.map((f) => f.data.category))])}. News reports can contain allegations that are not proven.`, refs: news.map((f) => f.ref) });
-  else if (done("news")) out.push({ text: "The news check found no negative news about this company in the last 24 months.", refs: [ref("news")] });
+  else if (done("news")) out.push({ text: newsCheck?.unjudged ? `The news check is not finished: ${count(newsCheck.unjudged, "article")} could not be judged.` : newsCheck?.partial ? "The news check found no negative news in the articles it received, but the source has more." : "The news check found no negative news about this company in the last 24 months.", refs: [ref("news")] });
 
   for (const [status, words] of [["failed", "These checks did not finish"], ["not_available", "The source does not provide"]] as const) {
     const these = checks.filter((c) => c.status === status);

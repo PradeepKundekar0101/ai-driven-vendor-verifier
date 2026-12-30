@@ -40,7 +40,7 @@ export type SanctionsResult = {
   hidden: { subject: string; entity: string; score: number }[];
   source: string; sourceUrl: string; raw: unknown; costUsd: number;
 };
-export type NewsResult = { events: NewsEvent[]; source: string; sourceUrl: string; raw: unknown; costUsd: number; model: string };
+export type NewsResult = { partial?: string | null; unjudged?: number; events: NewsEvent[]; source: string; sourceUrl: string; raw: unknown; costUsd: number; model: string };
 export type GroupResult = { lei: string; relatives: Relative[]; sourceUrl: string; raw: unknown };
 
 /** One implementation talks to the real services, the other serves the labelled sample companies. */

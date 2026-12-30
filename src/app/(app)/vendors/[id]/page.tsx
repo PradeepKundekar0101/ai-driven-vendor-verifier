@@ -4,7 +4,7 @@ import { ChangeList, ExternalLink, Name, RiskScale, SampleNote } from "@/compone
 import { countryName, US_STATES } from "@/lib/countries";
 import { capitalize, formatDate, formatDateTime } from "@/lib/format";
 import { decisionFor, matchState } from "@/lib/matching";
-import { MATCH_TEXT, STATUS_TEXT } from "@/lib/report-html";
+import { MATCH_TEXT, noMatchText, partialNewsText, statusText } from "@/lib/report-html";
 import { can, requireMember } from "@/lib/session";
 import { userClient } from "@/lib/supabase";
 import { CHECK_LABELS, ofKind, type Check, type CheckName, type Decision, type Finding, type Sentence, type Snapshot } from "@/lib/types";
@@ -66,7 +66,7 @@ export default async function VendorPage({ params }: Props) {
           {pdfPending && <AutoReload />}
           <Report snapshot={snapshot} summary={latest.data.summary} />
 
-          <Section title="Sanctions" check={find(snapshot, "sanctions")} empty="No match was found for the company, its directors or its owners." has={matches.length > 0}>
+          <Section title="Sanctions" check={find(snapshot, "sanctions")} empty={noMatchText(snapshot.checks)} has={matches.length > 0}>
             {matches.map((f) => {
               const state = matchState(f, decisions);
               const decision = decisionFor(f, decisions);
@@ -122,7 +122,7 @@ function Report({ snapshot, summary }: { snapshot: Snapshot; summary: Sentence[]
       <section><h2 className="mb-3">Checks</h2>
         <dl>{snapshot.checks.map((c, i) => (
           <div key={c.name} id={`C${i + 1}`} className="grid grid-cols-[1fr_auto] gap-x-4 border-t border-line py-2">
-            <dt className="font-semibold">{CHECK_LABELS[c.name]}</dt><dd className={c.status === "failed" ? "font-semibold text-critical" : ""}>{STATUS_TEXT[c.status]}</dd>
+            <dt className="font-semibold">{CHECK_LABELS[c.name]}</dt><dd className={c.status === "failed" ? "font-semibold text-critical" : ""}>{statusText(c)}</dd>
             <dd className="hint col-span-2">{c.error ? `${c.error}.` : c.status === "not_available" ? "The source does not provide this." : <><ExternalLink href={c.sourceUrl}>{c.source}</ExternalLink>, {formatDateTime(c.fetchedAt)}</>}</dd>
           </div>))}</dl></section>
     </div>
@@ -135,7 +135,8 @@ function Section({ title, check, empty, has, children }: { title: string; check:
     <section className="mt-12"><h2 className="mb-3">{title}</h2>
       {check.status === "failed" && <p className="mb-3 border-l-4 border-critical pl-4"><strong>This check did not finish.</strong> {check.error}.{check.staleFrom && ` The result below is from ${formatDate(check.staleFrom)}.`}</p>}
       {check.status === "not_available" && <p>Not available from this source.</p>}
-      {check.status === "done" && !has && <p>{empty}</p>}
+      {check.partial && <p className="mb-3 border-l-4 border-medium pl-4"><strong>This check is not complete.</strong> {check.partial}</p>}
+      {check.status === "done" && !has && <p>{check.partial ? partialNewsText(check) : empty}</p>}
       {children}
     </section>
   );

@@ -38,11 +38,12 @@ export function assessRisk(findings: Finding[], checks: Check[], decisions: Deci
   if (company?.incorporatedOn && company.incorporatedOn > monthsAgo(now, 12))
     return risk("medium", "The company was registered less than 12 months ago.");
 
-  const failed = checks.filter((c) => !["done", "not_available"].includes(c.status));
+  const failed = checks.filter((c) => !["done", "not_available"].includes(c.status) || c.unjudged);
   if (failed.length)
     return risk("incomplete", `Not finished: ${joined(failed.map((c) => CHECK_LABELS[c.name].toLowerCase()))}. No higher rule applies.`);
 
   const missing = checks.filter((c) => c.status === "not_available").map((c) => CHECK_LABELS[c.name].toLowerCase());
+  for (const c of checks) if (c.status === "done" && c.partial) missing.push(`part of the ${CHECK_LABELS[c.name].toLowerCase()}`);
   if (company?.status === "unknown") missing.push(`whether the company is active (the registry says "${company.statusText}")`);
   return missing.length
     ? risk("low", `All checks finished and no risk rule applies. Not available from the source: ${joined(missing)}.`, "Low, limited data")

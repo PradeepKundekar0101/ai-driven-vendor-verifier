@@ -18,6 +18,10 @@ export type Check = {
   error?: string | null;
   /** Set when the check failed and older findings are shown instead. */
   staleFrom?: string | null;
+  /** Set when a finished check did not cover everything the source has. It says what is missing. */
+  partial?: string | null;
+  /** Items the source sent that nobody and nothing has judged. More than 0 means the check is not finished. */
+  unjudged?: number;
 };
 
 export type CompanyStatus = "active" | "dissolved" | "insolvent" | "unknown";

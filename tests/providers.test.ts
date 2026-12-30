@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchGroup } from "@/lib/providers/gleif";
 import { fetchJson, NotFoundError } from "@/lib/providers/http";
-import { checkSanctions, fetchArticles } from "@/lib/providers/live";
+import { checkSanctions, fetchArticles, liveSources, newsName } from "@/lib/providers/live";
 import { acraOpenData, companiesHouse, diditLite, fileSure, handelsregister, openSosData, registryFor, toIsoDate, toStatus } from "@/lib/providers/registries";
 
 // Payloads copy the shapes in each provider's public documentation.
@@ -142,6 +142,7 @@ describe("sanctions and news", () => {
   it("confirms by ID, hides low scores, and never confirms a person", async () => {
     stub(["opensanctions", { body: { responses: { 0: { results: [entity(), entity({ id: "Q2", properties: {} })] }, 1: { results: [entity({ id: "Q3", score: 1 })] } } } }]);
     const { matches, costUsd } = await checkSanctions(vendor, subjects);
+    expect(matches[0].lists).toEqual(["us_ofac_sdn"]);
     expect(matches.map((m) => [m.id, m.result])).toEqual([["acme:Q1", "confirmed"], ["jo-bloggs:Q3", "possible"]]);
     expect(costUsd).toBeCloseTo(0.156);
   });
@@ -155,6 +156,26 @@ describe("sanctions and news", () => {
     const { articles } = await fetchArticles("Acme", new Date("2026-12-30"));
     expect(articles).toEqual([{ id: "A1", date: "2026-04-06", publisher: "n.example", headline: "H", text: "Text bold", url: "https://www.n.example/1", sourceCategory: "regulatory" }]);
     expect(calls[0].url).toContain("start_date=2024-12-30");
+  });
+  it("shows list names, and leaves out company registers", async () => {
+    stub(["catalog", { body: { datasets: [{ name: "us_ofac_sdn", title: "US OFAC SDN List", tags: ["list.sanction"] }, { name: "permid", title: "PermID", tags: ["sector.financial"] }] } }],
+      ["match/sanctions", { body: { responses: { 0: { results: [entity({ datasets: ["us_ofac_sdn", "permid"] })] }, 1: { results: [] } } } }]);
+    expect((await checkSanctions(vendor, subjects)).matches[0].lists).toEqual(["US OFAC SDN List"]);
+  });
+  it.each([["GRABTAXI HOLDINGS PTE. LTD.", "GRABTAXI HOLDINGS"], ["GLENCORE PLC", "GLENCORE"], ["Petrobras S.A.", "Petrobras"], ["Muster GmbH & Co. KG", "Muster"], ["Suryaketu Private Limited", "Suryaketu"],
+    ["Tata Steel UK Limited", "Tata Steel UK"], ["AT&T Inc.", "AT&T"], ["Casas Bahia", "Casas Bahia"], ["Limited", "Limited"], ["AB Ltd", "AB Ltd"]])("searches news for %s as %s", (legal, name) => expect(newsName(legal)).toBe(name));
+  it("says when the news source holds more articles than it sent", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    const a = (n: number, headline: string) => ({ id: `${n}`, timestamp: "2026-04-06T01:10:53Z", headline, body: "Acme", source_link: `https://n.example/${n}` });
+    const from = () => liveSources({ registrySource: null, registryRef: null, country: "GB" }).news(vendor, []);
+    stub(["dilisense", { body: { news_exposures: { regulatory: { category: "regulatory", hits: 1255, articles: [a(1, "Acme fined"), a(2, "Man found dead")] } } } }]);
+    const some = await from();
+    expect(some.events).toHaveLength(1);
+    expect(some.partial).toContain("found 1,255 articles and sent 2");
+    expect(some.partial).toContain("1 article was not judged");
+    expect(some.unjudged).toBe(1);
+    stub(["dilisense", { body: { news_exposures: { regulatory: { category: "regulatory", hits: 1, articles: [a(1, "Acme fined")] } } } }]);
+    expect((await from()).partial).toBeNull();
   });
   it("says clearly that a source is not connected", async () => {
     vi.stubEnv("OPENSANCTIONS_API_KEY", "");

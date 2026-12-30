@@ -46,7 +46,7 @@ Put the keys in `.env.local` and restart both programs.
 | --- | --- | --- |
 | `OPENSANCTIONS_API_KEY` | Sanctions check | The check fails and the report is Incomplete |
 | `DILISENSE_API_KEY` | Negative news | The check fails and the report is Incomplete |
-| `ANTHROPIC_API_KEY` | News sorting and a written summary | News is grouped by the source's own categories, and the summary comes from a fixed template |
+| `ANTHROPIC_API_KEY` | News sorting and a written summary | Only articles with the company in the headline count, the report says how many were not judged, and the summary comes from a fixed template |
 | `COMPANIES_HOUSE_API_KEY` | UK registry | GLEIF stands in |
 | `FILESURE_API_KEY` | India registry | GLEIF stands in |
 | `HANDELSREGISTER_API_KEY` | Germany registry | GLEIF stands in |
@@ -54,7 +54,11 @@ Put the keys in `.env.local` and restart both programs.
 | `DIDIT_API_KEY` | Registries in other countries | GLEIF stands in |
 
 Singapore (ACRA open data) and GLEIF need no key.
-An unfinished check never reads as "nothing found".
+An unfinished or partly finished check never reads as "nothing found".
+
+dilisense sends at most 10 articles per category.
+The report says so when it has more.
+They can raise the limit for your key on request.
 
 ## Demo script
 
